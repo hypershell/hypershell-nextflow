@@ -105,6 +105,11 @@ cd work/.hypershell/tiny_turing_1a2b3c4d
 HYPERSHELL_SITE=$PWD HYPERSHELL_CONFIG_FILE=$PWD/config.toml hs list -t nf_process:ALIGN --failed
 ```
 
+Ready-to-adapt files are in `examples/`: `elastic.config` (clients as their own Slurm jobs, with
+zones for high-memory and GPU work) and `allocation.config` with `allocation.sbatch` (one job for
+everything). `${SLURM_CPUS_ON_NODE}` in a single-quoted launcher is left for the shell to expand
+when the client starts.
+
 ### Options
 
 All in the `hypershell` scope. Durations take Nextflow units (`'30s'`, `'5m'`).
