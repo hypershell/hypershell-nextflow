@@ -95,7 +95,7 @@ class ManagedClusterTest extends Specification {
         given:
         Path site = Files.createTempDirectory('nfhs')
         def config = new HyperShellConfig(launcher: 'env NF_ZONE={zone}', zones: [gpu: [launcher: 'env NF_GPU=1']])
-        new ManagedCluster(site, Paths.get('/bin/hs'), config).prepare()
+        new ManagedCluster(site, Paths.get('/bin/hs'), config, [], site.resolve('lib')).prepare()
         def run = { String zone ->
             def builder = new ProcessBuilder('/bin/sh', site.resolve('launch.sh').toString(), 'sh', '-c', 'echo "$NF_ZONE$NF_GPU"')
             builder.environment().put('HYPERSHELL_ZONE', zone)
@@ -110,27 +110,47 @@ class ManagedClusterTest extends Specification {
         run('cpu') == 'cpu'
     }
 
-    def 'the run configuration names its own database, in write-ahead-log mode'() {
+    def 'the run configuration names its own database, with HyperShell\'s defaults'() {
         when:
-        def text = ManagedCluster.renderConfig(Paths.get('/site "x"'))
+        def text = ManagedCluster.renderConfig(Paths.get('/lib "x"/run.db'))
 
         then:
         text.contains('[database]')
         text.contains('provider = "sqlite"')
-        text.contains('file = "/site \\"x\\"/task.db"')
-        text.contains('[database.pragmas]\njournal_mode = "WAL"\nsynchronous = "NORMAL"\n')
+        text.contains('file = "/lib \\"x\\"/run.db"')
+        !text.contains('pragmas')
+    }
+
+    def 'HyperShell\'s user library is where it keeps main.db'() {
+        expect:
+        ManagedCluster.userLibrary('/home/me', 'Linux') == Paths.get('/home/me/.hypershell/lib')
+        ManagedCluster.userLibrary('/Users/me', 'Mac OS X') == Paths.get('/Users/me/Library/HyperShell')
+    }
+
+    def 'the database is the run\'s own file in the user library, or the one configured'() {
+        expect:
+        new ManagedCluster(Paths.get('/work/.hypershell/tiny_turing_1a2b3c4d'), Paths.get('/bin/hs'), new HyperShellConfig([:]),
+                [], Paths.get('/home/me/.hypershell/lib')).database ==
+                Paths.get('/home/me/.hypershell/lib/nextflow/tiny_turing_1a2b3c4d.db')
+        new ManagedCluster(Paths.get('/site'), Paths.get('/bin/hs'), new HyperShellConfig(database: '/depot/me/run.db'),
+                [], Paths.get('/unused')).database == Paths.get('/depot/me/run.db')
     }
 
     def 'prepare writes the configuration privately, and the launcher only when there is one'() {
         given:
-        Path site = Files.createTempDirectory('nfhs').resolve('run')
+        Path root = Files.createTempDirectory('nfhs')
+        Path site = root.resolve('run')
 
         when:
-        new ManagedCluster(site, Paths.get('/bin/hs'), new HyperShellConfig([:])).prepare()
+        def cluster = new ManagedCluster(site, Paths.get('/bin/hs'), new HyperShellConfig([:]), [], root.resolve('lib'))
+        cluster.prepare()
 
         then:
         Files.exists(site.resolve('config.toml'))
         Files.getPosixFilePermissions(site.resolve('config.toml')) == PosixFilePermissions.fromString('rw-------')
+        site.resolve('config.toml').text.contains(root.resolve('lib/nextflow/run.db').toString())
+        Files.isDirectory(root.resolve('lib/nextflow'))
+        !Files.exists(cluster.database)
         !Files.exists(site.resolve('launch.sh'))
     }
 
@@ -205,7 +225,7 @@ class ManagedClusterTest extends Specification {
         given:
         Path site = Files.createTempDirectory('nfhs')
         def config = new HyperShellConfig(launcher: 'env', zones: [gpu: [launcher: 'false']])
-        def cluster = new ManagedCluster(site, Paths.get('/bin/hs'), config)
+        def cluster = new ManagedCluster(site, Paths.get('/bin/hs'), config, [], site.resolve('lib'))
         cluster.prepare()
         def launch = { String zone ->
             def builder = new ProcessBuilder('/bin/sh', site.resolve('launch.sh').toString(), 'true')
@@ -227,17 +247,18 @@ class ManagedClusterTest extends Specification {
         cluster.newLaunchExits().isEmpty()
     }
 
-    def 'a site that already holds a database is refused'() {
+    def 'a database that already exists is refused'() {
         given:
-        Path site = Files.createTempDirectory('nfhs')
-        Files.createFile(site.resolve('task.db'))
+        Path root = Files.createTempDirectory('nfhs')
+        Files.createDirectories(root.resolve('lib/nextflow'))
+        Files.createFile(root.resolve('lib/nextflow/run.db'))
 
         when:
-        new ManagedCluster(site, Paths.get('/bin/hs'), new HyperShellConfig([:])).prepare()
+        new ManagedCluster(root.resolve('run'), Paths.get('/bin/hs'), new HyperShellConfig([:]), [], root.resolve('lib')).prepare()
 
         then:
         def error = thrown(nextflow.exception.AbortOperationException)
-        error.message.contains('earlier run')
+        error.message.contains('already exists')
     }
 
     def 'an idle timeout of zero keeps clients for the run'() {

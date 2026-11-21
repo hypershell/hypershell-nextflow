@@ -68,6 +68,14 @@ class HyperShellConfig implements ConfigScope {
 
     @ConfigOption
     @Description('''
+        Managed mode: the SQLite file that holds the run's tasks (default: `nextflow/<runName>_<id>.db` in
+        HyperShell's user library, `~/.hypershell/lib` on Linux, `~/Library/HyperShell` on macOS). It is read and
+        written only on the machine running Nextflow; keep it off scratch.
+    ''')
+    final String database
+
+    @ConfigOption
+    @Description('''
         Managed mode: the command that starts one client on a compute resource, e.g.
         `srun -A myacct -p cpu -N1 -n1 --exclusive -t 4:00:00`. `{zone}` is replaced by the zone (the task's
         `queue`). Without a launcher, clients run on the machine running Nextflow.
@@ -208,6 +216,7 @@ class HyperShellConfig implements ConfigScope {
         python = opts.python as String
         site = opts.site as String
         configFile = opts.configFile as String
+        database = (opts.database as String)?.trim() ?: null
         launcher = (opts.launcher as String)?.trim() ?: null
         zones = parseZones(opts.zones)
         maxClients = given(opts.maxClients, 4) as Integer
@@ -256,6 +265,11 @@ class HyperShellConfig implements ConfigScope {
             fail("hypershell.mode must be 'managed' or 'attached', not '${mode}'")
         if( scaling !in ['dynamic', 'fixed', 'static'] )
             fail("hypershell.scaling must be 'dynamic', 'fixed' or 'static', not '${scaling}'")
+        if( database && mode == ATTACHED )
+            fail('hypershell.database is for managed runs; an attached site\'s own configuration names its database')
+        if( database && configFile )
+            fail('hypershell.database names the database in the configuration the plugin writes; with hypershell.configFile, ' +
+                 'that file names it')
         if( scaling == 'static' && launcher == null )
             fail("hypershell.scaling = 'static' needs hypershell.launcher: the command that starts every client")
         if( scaling == 'static' && zones )

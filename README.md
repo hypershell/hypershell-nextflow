@@ -111,16 +111,18 @@ never resumed leaves its queued tasks behind; clear them with
 `hs update --cancel -t nf:<session-id> --remaining -f` (the session id is in `.nextflow.log` and
 in `nextflow log`).
 
-**Looking at a run.** Each run's site is `<workDir>/.hypershell/<runName>_<id>/`:
+**Looking at a run.** A managed run's tasks are in its own SQLite file in HyperShell's user library,
+next to `main.db`: `~/.hypershell/lib/nextflow/<runName>_<id>.db` on Linux, under
+`~/Library/HyperShell/` on macOS. That is the home filesystem, not scratch, where HyperShell advises
+against SQLite. The run's configuration, launcher and logs are in `<workDir>/.hypershell/<runName>_<id>/`:
 
 ```sh
 cd work/.hypershell/tiny_turing_1a2b3c4d
 HYPERSHELL_SITE=$PWD HYPERSHELL_CONFIG_FILE=$PWD/config.toml hs list -t nf_process:ALIGN --failed
 ```
 
-The run's database is SQLite in write-ahead-log mode, which keeps scheduling fast on parallel
-filesystems such as Lustre. While the run is live, query it from the machine running Nextflow.
-Once the run ends, any machine can read it.
+Each run's database is kept after it ends, as HyperShell keeps its own history. To gather every run
+into one database, run one `hs cluster --forever` and attach to it instead.
 
 Ready-to-adapt files are in `examples/`: `elastic.config` (clients as their own Slurm jobs, with
 zones for high-memory and GPU work) and `allocation.config` with `allocation.sbatch` (one job for
@@ -138,6 +140,7 @@ All in the `hypershell` scope. Durations take Nextflow units (`'30s'`, `'5m'`).
 | `python` | from `hs` | The interpreter HyperShell is installed in |
 | `site` | per run | Attached: the site (`HYPERSHELL_SITE`). Managed: the run's site directory |
 | `configFile` | written | A HyperShell config file to use instead |
+| `database` | per run | Managed: the run's SQLite file (default `nextflow/<runName>_<id>.db` in HyperShell's user library) |
 | `launcher` | none | Starts one client; `{zone}` is the zone. None: local clients |
 | `zones.<name>.launcher` | `launcher` | The launcher for tasks with `queue '<name>'` |
 | `maxClients` | 4 | Most clients per zone |

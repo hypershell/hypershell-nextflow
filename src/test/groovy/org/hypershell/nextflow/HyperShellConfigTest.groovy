@@ -95,6 +95,8 @@ class HyperShellConfigTest extends Specification {
         [zones: [gpu: 'srun']]                       | 'hypershell.zones.gpu must be a block'
         [zones: [gpu: [:]]]                          | 'needs a launcher'
         [launcher: 'srun', zones: ['g p u': [:]]]    | 'letters, digits'
+        [mode: 'attached', database: '/x.db']        | 'for managed runs'
+        [database: '/x.db', configFile: '/c.toml']   | 'that file names it'
     }
 
     def 'zones route to their own launcher, else the default'() {

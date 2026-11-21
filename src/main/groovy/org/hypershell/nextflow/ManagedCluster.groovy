@@ -16,16 +16,17 @@ import groovy.util.logging.Slf4j
 /**
  * The `hs cluster` a managed run starts and stops (DESIGN.md, decision 10).
  *
- * It lives in the run's own site directory: a configuration file only it and the bridge read, a
- * SQLite database, the TLS certificate HyperShell generates there for launched clients to find,
- * the launcher script and the cluster's log.
+ * It lives in the run's own site directory: a configuration file only it and the bridge read, the
+ * TLS certificate HyperShell generates there for launched clients to find, the launcher script and
+ * the cluster's log. Its SQLite database is apart from them, in HyperShell's user library, where
+ * HyperShell keeps its own: on the home filesystem, not the parallel one a work directory is
+ * usually on (DESIGN.md, decision 14).
  */
 @Slf4j(category = 'nextflow.hypershell.ManagedCluster')
 @CompileStatic
 class ManagedCluster {
 
     static final String CONFIG = 'config.toml'
-    static final String DATABASE = 'task.db'
     static final String LAUNCHER = 'launch.sh'
     static final String LOG = 'cluster.log'
 
@@ -33,6 +34,9 @@ class ManagedCluster {
     final Path hs
     final List<String> python
     final HyperShellConfig config
+
+    /** The run's SQLite file: `hypershell.database`, else `<library>/nextflow/<site name>.db`. */
+    final Path database
 
     /**
      * Runs the cluster in a process group of its own and ends that group when its standard input
@@ -87,11 +91,24 @@ class ManagedCluster {
     private volatile boolean stopping
     private long logOffset
 
-    ManagedCluster(Path site, Path hs, HyperShellConfig config, List<String> python = []) {
+    ManagedCluster(Path site, Path hs, HyperShellConfig config, List<String> python = [], Path library = null) {
         this.site = site
         this.hs = hs
         this.python = python
         this.config = config
+        this.database = config.database
+                ? Path.of(config.database).toAbsolutePath()
+                : (library ?: userLibrary()).resolve('nextflow').resolve("${site.fileName}.db".toString())
+    }
+
+    /**
+     * HyperShell's user library, where it keeps `main.db` (`hypershell.core.platform`): the
+     * directory a user's HyperShell database lives in when no site is set.
+     */
+    static Path userLibrary(String home = System.getProperty('user.home'), String os = System.getProperty('os.name')) {
+        return os?.toLowerCase()?.contains('mac')
+                ? Path.of(home, 'Library', 'HyperShell')
+                : Path.of(home, '.hypershell', 'lib')
     }
 
     /** The configuration file the cluster and the bridge share (the user's, if they named one). */
@@ -115,13 +132,14 @@ class ManagedCluster {
 
     /** Write the run's configuration and launcher. Called before the bridge or the cluster starts. */
     void prepare() {
-        if( Files.exists(site.resolve(DATABASE)) )
-            throw new nextflow.exception.AbortOperationException("The HyperShell site ${site} already holds a database " +
-                    "(${DATABASE}) from an earlier run; a new cluster would re-run that run's unfinished tasks. " +
-                    'Remove it, or set hypershell.site to a new directory')
         Files.createDirectories(site)
-        if( !config.configFile )
-            write(site.resolve(CONFIG), renderConfig(site), false)
+        if( !config.configFile ) {
+            if( Files.exists(database) )
+                throw new nextflow.exception.AbortOperationException("The HyperShell database ${database} already exists; " +
+                        "a new cluster would re-run another run's unfinished tasks. Set hypershell.database to a new file")
+            Files.createDirectories(database.parent)
+            write(site.resolve(CONFIG), renderConfig(database), false)
+        }
         if( config.isRemote() )
             write(site.resolve(LAUNCHER), renderLauncher(config), true)
     }
@@ -257,30 +275,16 @@ class ManagedCluster {
         return result
     }
 
-    /**
-     * The run's HyperShell configuration.
-     *
-     * The database is in write-ahead-log mode. Only the server and the bridge open it, and both run
-     * on the machine running Nextflow, which is what WAL requires. Clients reach it only through
-     * the server. On a parallel filesystem a commit then costs a write rather than a journal file
-     * created, synced and deleted. On Lustre that is 0.5 ms in place of 4.8, and the scheduler
-     * commits several times per task (DESIGN.md, "Verification"). WAL also lets the bridge's
-     * status reads run while the scheduler writes. `synchronous = NORMAL` gives up only the last
-     * commits before a power loss, and a run's database does not outlive its run.
-     */
+    /** The run's HyperShell configuration: its own SQLite database, with HyperShell's defaults. */
     @PackageScope
-    static String renderConfig(Path site) {
+    static String renderConfig(Path database) {
         return """\
             # Written by nf-hypershell. This run's cluster and bridge read only this file
             # (HYPERSHELL_CONFIG_FILE), so no user or system configuration changes the run.
 
             [database]
             provider = "sqlite"
-            file = ${tomlString(site.resolve(DATABASE).toString())}
-
-            [database.pragmas]
-            journal_mode = "WAL"
-            synchronous = "NORMAL"
+            file = ${tomlString(database.toString())}
             """.stripIndent()
     }
 

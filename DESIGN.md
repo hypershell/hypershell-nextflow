@@ -164,7 +164,8 @@ queued and flushed in one `cancel` per batch; on abort the whole run is cancelle
 --forever` lazily, at the first submission, with its site in `<workDir>/.hypershell/<runName>_<id>/`
 (shared, so the auto-generated TLS certificate reaches launched clients), its own generated
 `config.toml` (a user or system configuration cannot change the run's database or retries;
-`hypershell.configFile` overrides this), a free port, `-r 0`, `-Q 1` (a new task is picked up within
+`hypershell.configFile` overrides this), its own database in HyperShell's user library
+(decision 14), a free port, `-r 0`, `-Q 1` (a new task is picked up within
 a second instead of HyperShell's default 30), and either local clients or, with a launcher,
 per-zone autoscaling. A launcher per zone is rendered into a `launch.sh` that dispatches on
 `$HYPERSHELL_ZONE`; `scaling = 'static'` instead runs the launcher once to start every client of an
@@ -225,17 +226,26 @@ HyperShell is not a batch scheduler, and the grid classes are not a published AP
 HyperShell does not have. Without `TaskArrayExecutor` Nextflow warns and runs the tasks one by one,
 which here is the fast path.
 
-**14. A managed run's database is in WAL mode.** The work directory is usually on a parallel
-filesystem, and SQLite's default rollback journal costs a file create, sync and delete per commit.
-On Gautschi's Lustre scratch that is 4.8 ms a commit, against 0.5 ms in WAL mode. The server
-commits several times per task, which held scheduling to 38 tasks/s on three nodes (job 19034701).
-WAL needs every connection on one machine. In managed mode that holds: only the server and the
-bridge open the database, both on the machine running Nextflow, and clients reach it only through
-the server. `synchronous = NORMAL` risks only the last commits before a power loss, and the
-database does not outlive the run. One consequence follows. While the run is live, `hs list`
-against its site belongs on that machine, because a reader on another host cannot share WAL's
-index. After the run, any host can read it. Attached mode uses the site's own configuration,
-which the plugin never changes.
+**14. A managed run's database lives where HyperShell keeps its own, not in the work directory.**
+The work directory is on whatever filesystem the clients share, usually a parallel scratch
+filesystem, and HyperShell already advises against SQLite there. Only the server and the bridge
+open the database, and both run on the machine running Nextflow. So the database needs no shared
+filesystem, and it goes to HyperShell's user library: `~/.hypershell/lib` on Linux,
+`~/Library/HyperShell` on macOS, the directory that holds `main.db`. That is the home filesystem
+(ZFS at RCAC). The file is `nextflow/<runName>_<id>.db`, one per run. `hypershell.database` names
+another. The run's other files (configuration, launcher, logs, TLS certificate) stay in
+`<workDir>/.hypershell/<runName>_<id>/`.
+
+It is not `main.db` itself. A managed server schedules every unfinished task in its database, so
+two runs sharing one, or a run and a person's own `hs` tasks, would run each other's work on each
+other's clients. A long-lived database that keeps every Nextflow run's history the HyperShell way
+is what attached mode is for: one `hs cluster --forever` on `main.db` (or PostgreSQL), and every
+run attached to it.
+
+The plugin keeps HyperShell's SQLite defaults. On Lustre a default-journal commit costs 4.8 ms,
+against 0.5 ms in WAL mode, so a database on scratch is slow to schedule (job 19034701). The fix
+is not to put it there. Attached mode uses the site's own configuration, which the plugin never
+changes.
 
 ## Against the built-in `hq` executor
 
@@ -315,9 +325,9 @@ too. Items 6 to 9 are defects found while building the plugin (against 2.9.0a8).
     Placement that knows each client's free capacity, or a client that hands back what it cannot
     start, would fix it. Until then, wide tasks do best in a `queue` (zone) of their own.
 11. **Scheduling throughput.** The server commits several times per task. That caps it near 150
-    tasks/s even when a commit costs nothing (a laptop, 3000 empty tasks), and at 38 tasks/s on
-    Lustre with SQLite's default journal. WAL mode (decision 14) restores most of that on a parallel
-    filesystem. Committing a bundle at a time would raise the ceiling itself.
+    tasks/s even when a commit costs nothing (a laptop, 3000 empty tasks), and lower wherever a
+    commit is slow. Real pipelines' tasks run for minutes, so this rarely binds. Committing a
+    bundle at a time would raise the ceiling for the workloads where it does.
 
 ## Verification plan
 
@@ -348,15 +358,20 @@ On Gautschi, the cpu partition, Lustre scratch, Nextflow from the site's modules
 |---|---|---|
 | 19034838 | validation, 1 node, Nextflow 26.04.2 and 25.10.4 | both pass (sum 2870, retry recovers, ignored failure); nothing left running |
 | 19034701 | bench, 3 nodes via `srun`, static scaling; 1000 × 1 s tasks plus 6 × 32-core 20 s tasks | HyperShell 50.2 s; local executor on one node 42.7 s; SMALL split 374/316/316 across the nodes; all six WIDE tasks on the first node; nothing left running |
-| 19042547 | the same bench with the WAL-mode database | pending |
 
-Job 19034701 found decision 14 and HyperShell items 10 and 11. Its time went to scheduling (38
-tasks/s, median wait 15 s) and to one wide task queued behind the other five. The local executor
-had neither cost: one node, a task per slot, no database.
+The bench is a stress test, not a pipeline: a thousand one-second tasks, each doing nothing.
+Real pipelines run fewer, longer tasks, so a per-task overhead of milliseconds disappears into
+minutes of work, and the local executor cannot reach a second node at all. The bench measures
+the plugin's own overhead and how evenly it spreads the work, not what a pipeline gains from it.
 
-SQLite on Lustre works for a managed run in both journal modes. Shutdown is clean: `srun` turns
-the cluster's TERM into a forced step termination (the step ends `CANCELLED` by SIGKILL), and only
-after every task has ended. While tasks are still in flight, decision 9's watcher ends them first.
+Job 19034701 kept its database in the work directory on Lustre, as the plugin then did. Its time
+went to two things: scheduling (38 tasks/s, median wait 15 s, all of it SQLite commits on Lustre),
+and one wide task queued behind the other five (item 10). That led to decision 14 and HyperShell
+items 10 and 11. SQLite on Lustre works, but slowly.
+
+Shutdown is clean. `srun` turns the cluster's TERM into a forced step termination (the step ends
+`CANCELLED` by SIGKILL), and only after every task has ended. While tasks are still in flight,
+decision 9's watcher ends them first.
 
 ## Open
 
