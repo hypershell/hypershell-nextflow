@@ -54,15 +54,13 @@ hypershell {
 
 ## Examples
 
-**Inside one allocation.** Submit one job for Nextflow and its workers; HyperShell starts one
-client per node as a job step.
+**Inside one allocation.** Submit one job for Nextflow and its clients; the launcher runs once
+and starts a client on every node of the job (`scaling = 'static'`: no autoscaling, one zone).
 
 ```groovy
 hypershell {
-    launcher = 'srun --nodes=1 --ntasks=1 --cpus-per-task=128 --exclusive --cpu-bind=none'
-    scaling = 'fixed'
-    initClients = 4
-    maxClients = 4
+    launcher = 'srun --ntasks-per-node=1 --cpus-per-task=128 --overlap --cpu-bind=none'
+    scaling = 'static'
 }
 ```
 
@@ -117,7 +115,7 @@ All in the `hypershell` scope. Durations take Nextflow units (`'30s'`, `'5m'`).
 | `maxClients` | 4 | Most clients per zone |
 | `minClients` | 0 | Fewest clients kept for the default zone |
 | `initClients` | 0 | Clients started at once for the default zone |
-| `scaling` | `dynamic` | `dynamic` follows the backlog; `fixed` holds `maxClients` while there is work |
+| `scaling` | `dynamic` | `dynamic` follows the backlog; `fixed` holds `maxClients` while there is work; `static` launches every client at once |
 | `scalingPeriod` | `10s` | How often a zone may add a client |
 | `scalingFactor` | 1 | The dynamic policy's factor |
 | `clientThreads` | 0 | Tasks per client at once; 0 is one per core |

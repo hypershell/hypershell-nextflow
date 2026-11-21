@@ -55,6 +55,20 @@ class ManagedClusterTest extends Specification {
         command.contains('--monitor')
     }
 
+    def 'static scaling: the launcher runs once, without autoscaling'() {
+        given:
+        def config = new HyperShellConfig(launcher: 'srun --ntasks-per-node=1 --overlap', scaling: 'static')
+
+        when:
+        def command = new ManagedCluster(Paths.get('/site'), Paths.get('/bin/hs'), config).command(50001)
+
+        then:
+        command.contains("--launcher=/bin/sh '/site/launch.sh'".toString())
+        !command.any { it.startsWith('--autoscaling') }
+        !command.contains('--max-size')
+        command.join(' ').contains('--bind 0.0.0.0')
+    }
+
     def 'the launch script dispatches on the zone'() {
         given:
         def config = new HyperShellConfig(launcher: 'srun -p {zone} -n1', zones: [gpu: [launcher: 'srun -p gpu --gpus 1']])

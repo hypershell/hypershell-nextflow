@@ -104,8 +104,9 @@ class HyperShellExecutor extends Executor implements ExtensionPoint {
     }
 
     /**
-     * The HyperShell zone of a task: its `queue`. A managed cluster with local clients serves only
-     * the default zone, so there the queue is ignored (with a warning, once per process).
+     * The HyperShell zone of a task: its `queue`. A managed cluster with local clients, or with
+     * static scaling, serves only the default zone, so there the queue is ignored (with a warning,
+     * once per process).
      */
     @PackageScope
     String zoneFor(TaskRun task) {
@@ -116,10 +117,11 @@ class HyperShellExecutor extends Executor implements ExtensionPoint {
                     'queue; HyperShell routes GPU work by zone, so give it a queue served by GPU clients')
         if( hyperShellConfig.isAttached() )
             return queue ?: null
-        if( !hyperShellConfig.isRemote() ) {
+        if( !hyperShellConfig.isZoned() ) {
             if( queue )
-                warnOnce("queue:${process}", "[HYPERSHELL] Process `${process}` names queue '${queue}', but clients " +
-                        'run locally (no hypershell.launcher), so the queue is ignored')
+                warnOnce("queue:${process}", "[HYPERSHELL] Process `${process}` names queue '${queue}', but this " +
+                        "run's clients serve one zone (${hyperShellConfig.isRemote() ? 'static scaling' : 'local clients'}), " +
+                        'so the queue is ignored')
             return null
         }
         if( queue && hyperShellConfig.launcherFor(queue) == null )

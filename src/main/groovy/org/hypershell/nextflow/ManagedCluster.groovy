@@ -147,6 +147,8 @@ class ManagedCluster {
             if( config.advertise )
                 result.addAll(['--advertise', config.advertise])
             result.add("--launcher=/bin/sh ${shellQuote(site.resolve(LAUNCHER).toString())}".toString())
+            if( config.isStatic() )
+                return result
             result.add("--autoscaling=${config.scaling}".toString())
             result.addAll(['--period', seconds(config.scalingPeriod.toMillis()),
                            '--factor', config.scalingFactor.toString(),

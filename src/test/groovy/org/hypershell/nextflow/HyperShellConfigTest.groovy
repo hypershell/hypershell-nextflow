@@ -81,7 +81,9 @@ class HyperShellConfigTest extends Specification {
         where:
         opts                                         | text
         [mode: 'remote']                             | "'managed' or 'attached'"
-        [scaling: 'eager']                           | "'dynamic' or 'fixed'"
+        [scaling: 'eager']                           | "'dynamic', 'fixed' or 'static'"
+        [scaling: 'static']                          | 'needs hypershell.launcher'
+        [scaling: 'static', launcher: 'srun', zones: [gpu: [launcher: 'x']]] | 'cannot serve hypershell.zones'
         [maxClients: 0]                              | 'maxClients must be at least 1'
         [minClients: 5]                              | 'minClients must be between'
         [initClients: -1]                            | 'initClients must be between'

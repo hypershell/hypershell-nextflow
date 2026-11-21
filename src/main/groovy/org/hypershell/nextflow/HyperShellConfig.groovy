@@ -101,7 +101,8 @@ class HyperShellConfig implements ConfigScope {
     @ConfigOption
     @Description('''
         Managed mode, with a launcher: `dynamic` (default) grows each zone with its backlog; `fixed` keeps
-        `maxClients` per zone while it has work.
+        `maxClients` per zone while it has work; `static` runs the launcher once to start every client together
+        (e.g. `srun --ntasks-per-node=1` inside one allocation), with no autoscaling and no zones.
     ''')
     final String scaling
 
@@ -240,10 +241,16 @@ class HyperShellConfig implements ConfigScope {
 
     boolean isManaged() { mode == MANAGED }
 
+    /** True when the launcher starts every client in one call, without autoscaling. */
+    boolean isStatic() { scaling == 'static' }
+
     boolean isAttached() { mode == ATTACHED }
 
-    /** True when clients are launched onto other machines, so zones (Nextflow queues) are served. */
+    /** True when clients are launched onto other machines. */
     boolean isRemote() { launcher != null || zones }
+
+    /** True when each Nextflow queue gets clients of its own (autoscaled zones). */
+    boolean isZoned() { isRemote() && !isStatic() }
 
     /** The launcher for `zone`: its own, else the default one, else null (no launcher). */
     String launcherFor(String zone) {
@@ -253,8 +260,12 @@ class HyperShellConfig implements ConfigScope {
     private void validate() {
         if( mode !in [MANAGED, ATTACHED] )
             fail("hypershell.mode must be 'managed' or 'attached', not '${mode}'")
-        if( scaling !in ['dynamic', 'fixed'] )
-            fail("hypershell.scaling must be 'dynamic' or 'fixed', not '${scaling}'")
+        if( scaling !in ['dynamic', 'fixed', 'static'] )
+            fail("hypershell.scaling must be 'dynamic', 'fixed' or 'static', not '${scaling}'")
+        if( scaling == 'static' && launcher == null )
+            fail("hypershell.scaling = 'static' needs hypershell.launcher: the command that starts every client")
+        if( scaling == 'static' && zones )
+            fail("hypershell.scaling = 'static' starts one set of clients for the default zone; it cannot serve hypershell.zones")
         if( maxClients < 1 )
             fail("hypershell.maxClients must be at least 1, not ${maxClients}")
         if( minClients < 0 || minClients > maxClients )
