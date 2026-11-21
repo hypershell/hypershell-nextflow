@@ -128,7 +128,7 @@ class ManagedCluster {
 
     void start(int port) {
         final command = command(port)
-        log.info "[HYPERSHELL] Starting a HyperShell cluster for this run in ${site}"
+        log.debug "[HYPERSHELL] Starting a HyperShell cluster for this run in ${site}"
         log.debug "[HYPERSHELL] Cluster command: ${command.join(' ')}"
         final List<String> wrapped = ['/bin/bash', '-c', WATCHDOG, 'nf-hypershell-cluster']
         if( python )

@@ -262,7 +262,7 @@ class HyperShellService {
             command.addAll(['-P', script.toString()])
             bridge = new Bridge(command, env, runDir, runDir.resolve('bridge.log'))
             final hello = bridge.start()
-            log.info "[HYPERSHELL] Using HyperShell ${hello.hypershell} (${hello.provider} database ${hello.database}); " +
+            log.debug "[HYPERSHELL] Using HyperShell ${hello.hypershell} (${hello.provider} database ${hello.database}); " +
                      "run tag nf_run:${runId}"
             if( cluster != null )
                 cluster.start(config.port ?: freePort())
@@ -378,7 +378,7 @@ class HyperShellService {
                     log.warn "[HYPERSHELL] Cancelled ${retries} automatic HyperShell retr${retries == 1 ? 'y' : 'ies'} of " +
                              'Nextflow tasks: Nextflow owns retries, so run attached clusters with --max-retries 0'
                 if( !available )
-                    log.info '[HYPERSHELL] The bridge is reachable again'
+                    log.warn '[HYPERSHELL] The bridge is reachable again'
                 available = true
             }
             catch( BridgeException e ) {
