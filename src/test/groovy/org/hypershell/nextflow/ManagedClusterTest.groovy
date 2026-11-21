@@ -128,12 +128,22 @@ class ManagedClusterTest extends Specification {
     }
 
     def 'the database is the run\'s own file in the user library, or the one configured'() {
-        expect:
-        new ManagedCluster(Paths.get('/work/.hypershell/tiny_turing_1a2b3c4d'), Paths.get('/bin/hs'), new HyperShellConfig([:]),
-                [], Paths.get('/home/me/.hypershell/lib')).database ==
-                Paths.get('/home/me/.hypershell/lib/nextflow/tiny_turing_1a2b3c4d.db')
+        given:
+        def library = Paths.get('/home/me/.hypershell/lib')
+
+        expect: 'named for the run, not the site, so two runs with one hypershell.site never share a file'
+        new ManagedCluster(Paths.get('/project/hs'), Paths.get('/bin/hs'), new HyperShellConfig([:]),
+                [], library, 'tiny_turing_1a2b3c4d').database == library.resolve('nextflow/tiny_turing_1a2b3c4d.db')
         new ManagedCluster(Paths.get('/site'), Paths.get('/bin/hs'), new HyperShellConfig(database: '/depot/me/run.db'),
-                [], Paths.get('/unused')).database == Paths.get('/depot/me/run.db')
+                [], library, 'x').database == Paths.get('/depot/me/run.db')
+    }
+
+    def 'a leading ~ in a path is the home directory'() {
+        expect:
+        ManagedCluster.expandHome('~/runs/a.db', '/home/me') == Paths.get('/home/me/runs/a.db')
+        ManagedCluster.expandHome('~', '/home/me') == Paths.get('/home/me')
+        ManagedCluster.expandHome('/abs/~/a.db', '/home/me') == Paths.get('/abs/~/a.db')
+        ManagedCluster.expandHome('rel.db', '/home/me') == Paths.get('rel.db')
     }
 
     def 'prepare writes the configuration privately, and the launcher only when there is one'() {
@@ -149,8 +159,7 @@ class ManagedClusterTest extends Specification {
         Files.exists(site.resolve('config.toml'))
         Files.getPosixFilePermissions(site.resolve('config.toml')) == PosixFilePermissions.fromString('rw-------')
         site.resolve('config.toml').text.contains(root.resolve('lib/nextflow/run.db').toString())
-        Files.isDirectory(root.resolve('lib/nextflow'))
-        !Files.exists(cluster.database)
+        Files.size(cluster.database) == 0      // claimed, for HyperShell to fill
         !Files.exists(site.resolve('launch.sh'))
     }
 
@@ -247,14 +256,19 @@ class ManagedClusterTest extends Specification {
         cluster.newLaunchExits().isEmpty()
     }
 
-    def 'a database that already exists is refused'() {
+    def 'a database that already exists is refused, so the second of two runs never shares it'() {
         given:
         Path root = Files.createTempDirectory('nfhs')
-        Files.createDirectories(root.resolve('lib/nextflow'))
-        Files.createFile(root.resolve('lib/nextflow/run.db'))
+        def config = new HyperShellConfig(database: root.resolve('shared.db').toString())
 
         when:
-        new ManagedCluster(root.resolve('run'), Paths.get('/bin/hs'), new HyperShellConfig([:]), [], root.resolve('lib')).prepare()
+        new ManagedCluster(root.resolve('a'), Paths.get('/bin/hs'), config, [], root.resolve('lib')).prepare()
+
+        then:
+        notThrown(Exception)
+
+        when:
+        new ManagedCluster(root.resolve('b'), Paths.get('/bin/hs'), config, [], root.resolve('lib')).prepare()
 
         then:
         def error = thrown(nextflow.exception.AbortOperationException)

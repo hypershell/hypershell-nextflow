@@ -112,17 +112,18 @@ never resumed leaves its queued tasks behind; clear them with
 in `nextflow log`).
 
 **Looking at a run.** A managed run's tasks are in its own SQLite file in HyperShell's user library,
-next to `main.db`: `~/.hypershell/lib/nextflow/<runName>_<id>.db` on Linux, under
-`~/Library/HyperShell/` on macOS. That is the home filesystem, not scratch, where HyperShell advises
-against SQLite. The run's configuration, launcher and logs are in `<workDir>/.hypershell/<runName>_<id>/`:
+beside your own HyperShell database: `~/.hypershell/lib/nextflow/<runName>_<id>.db` on Linux,
+`~/Library/HyperShell/nextflow/` on macOS. That is the home filesystem, not scratch, where HyperShell
+advises against SQLite. The run's configuration, launcher and logs are in
+`<workDir>/.hypershell/<runName>_<id>/`:
 
 ```sh
-cd work/.hypershell/tiny_turing_1a2b3c4d
-HYPERSHELL_SITE=$PWD HYPERSHELL_CONFIG_FILE=$PWD/config.toml hs list -t nf_process:ALIGN --failed
+HYPERSHELL_DATABASE_FILE=~/.hypershell/lib/nextflow/tiny_turing_1a2b3c4d.db hs list -t nf_process:ALIGN --failed
 ```
 
-Each run's database is kept after it ends, as HyperShell keeps its own history. To gather every run
-into one database, run one `hs cluster --forever` and attach to it instead.
+Each run's database is kept after the run, as HyperShell keeps its own history, and each holds one
+row per task. Delete old ones when you no longer need them; a home directory has a quota. To gather
+every run into one database, run one `hs cluster --forever` and attach to it instead.
 
 Ready-to-adapt files are in `examples/`: `elastic.config` (clients as their own Slurm jobs, with
 zones for high-memory and GPU work) and `allocation.config` with `allocation.sbatch` (one job for

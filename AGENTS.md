@@ -64,7 +64,9 @@ nextflow run validation/ -plugins nf-hypershell@0.1.0   # needs `hs` on the PATH
    stable line from it up.
 8. **Tests never touch a real HyperShell site or a real Nextflow home.** pytest isolates the site
    in `tests/conftest.py`; Spock tests use temp directories; end-to-end runs set `NXF_HOME`,
-   `NXF_PLUGINS_DIR` and a scratch work directory.
+   `NXF_PLUGINS_DIR` and a scratch work directory. A managed run's database goes to HyperShell's
+   user library under `$HOME`, so an end-to-end run also sets `HOME` to a scratch directory (or
+   `hypershell.database` to a scratch file).
 
 ## Conventions
 

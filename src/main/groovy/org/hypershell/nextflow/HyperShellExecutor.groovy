@@ -58,8 +58,9 @@ class HyperShellExecutor extends Executor implements ExtensionPoint {
             log.warn '[HYPERSHELL] hypershell.launcher and hypershell.zones apply to managed clusters only; ' +
                      'in attached mode the site\'s own cluster decides where tasks run'
         final runId = UUID.randomUUID().toString()
+        final label = "${session.runName ?: 'run'}_${runId.substring(0, 8)}".toString()
         final pollInterval = config.getPollInterval(name, DEFAULT_POLL_INTERVAL)
-        service = new HyperShellService(hyperShellConfig, session, runDirectory(runId), runId,
+        service = new HyperShellService(hyperShellConfig, session, runDirectory(label), runId, label,
                 Math.max(250L, (long) (pollInterval.toMillis() / 2)))
         log.debug "[HYPERSHELL] Executor registered > ${hyperShellConfig}"
     }
@@ -83,11 +84,10 @@ class HyperShellExecutor extends Executor implements ExtensionPoint {
      * Where the run's own files go: the managed site, or (attached) just the bridge and its log.
      * Named for the run so a person can find it, and made unique so two runs never share one.
      */
-    private Path runDirectory(String runId) {
+    private Path runDirectory(String label) {
         if( hyperShellConfig.isManaged() && hyperShellConfig.site )
             return Paths.get(hyperShellConfig.site).toAbsolutePath()
-        final name = "${session.runName ?: 'run'}_${runId.substring(0, 8)}"
-        return getWorkDir().resolve('.hypershell').resolve(name).toAbsolutePath()
+        return getWorkDir().resolve('.hypershell').resolve(label).toAbsolutePath()
     }
 
     // ---------------------------------------------------------------------------------------------

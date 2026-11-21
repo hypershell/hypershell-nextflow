@@ -194,8 +194,10 @@ log, and the plugin reads those reports. A zone fails after five launches in a r
 non-zero within a minute, if none of its launches ever lived longer (a zone that worked before is
 having a transient problem; a client still waiting in a batch queue has not ended at all). Zones are
 counted apart, so a broken GPU zone is found behind a working CPU one. With static scaling there is
-one launch for the run, and its end while tasks are in flight is fatal. A `site` that already holds a
-database is refused: a new server would re-run the old run's unfinished tasks.
+one launch for the run, and its end while tasks are in flight is fatal. A database file that already
+exists is refused, since a new server would re-run another run's unfinished tasks. The plugin
+claims the file with an atomic create, so two runs can never both pass the check. With
+`hypershell.configFile` the user's file names the database, and the plugin does not check it.
 
 The plugin logs under `nextflow.hypershell.*`: Nextflow's console shows only the `nextflow`
 package, and a warning or an abort reason that reached only `.nextflow.log` would leave a user
@@ -231,10 +233,13 @@ The work directory is on whatever filesystem the clients share, usually a parall
 filesystem, and HyperShell already advises against SQLite there. Only the server and the bridge
 open the database, and both run on the machine running Nextflow. So the database needs no shared
 filesystem, and it goes to HyperShell's user library: `~/.hypershell/lib` on Linux,
-`~/Library/HyperShell` on macOS, the directory that holds `main.db`. That is the home filesystem
-(ZFS at RCAC). The file is `nextflow/<runName>_<id>.db`, one per run. `hypershell.database` names
-another. The run's other files (configuration, launcher, logs, TLS certificate) stay in
-`<workDir>/.hypershell/<runName>_<id>/`.
+`~/Library/HyperShell` on macOS, the directory that holds a user's `main.db`. That is the home
+filesystem (ZFS at RCAC). Home is `$HOME`, as HyperShell's Python reads it, not Java's `user.home`.
+The file is `nextflow/<runName>_<id>.db`, one per run, named for the run even when
+`hypershell.site` is set, so two projects with the same site name never meet in one file.
+`hypershell.database` names another file. The run's other files (configuration, launcher, logs,
+TLS certificate) stay in `<workDir>/.hypershell/<runName>_<id>/`. HyperShell run as root keeps
+`main.db` in a system library, but the plugin still uses root's home.
 
 It is not `main.db` itself. A managed server schedules every unfinished task in its database, so
 two runs sharing one, or a run and a person's own `hs` tasks, would run each other's work on each

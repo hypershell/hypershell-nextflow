@@ -35,7 +35,7 @@ class ManagedCluster {
     final List<String> python
     final HyperShellConfig config
 
-    /** The run's SQLite file: `hypershell.database`, else `<library>/nextflow/<site name>.db`. */
+    /** The run's SQLite file: `hypershell.database`, else `<library>/nextflow/<runName>_<id>.db`. */
     final Path database
 
     /**
@@ -91,24 +91,43 @@ class ManagedCluster {
     private volatile boolean stopping
     private long logOffset
 
-    ManagedCluster(Path site, Path hs, HyperShellConfig config, List<String> python = [], Path library = null) {
+    /**
+     * @param library HyperShell's user library (tests give a temporary one)
+     * @param label the run's `<runName>_<id>`, which names its database; always the run's own, so
+     *     two runs never share a file, even when both set the same `hypershell.site`
+     */
+    ManagedCluster(Path site, Path hs, HyperShellConfig config, List<String> python = [], Path library = null,
+                   String label = null) {
         this.site = site
         this.hs = hs
         this.python = python
         this.config = config
         this.database = config.database
-                ? Path.of(config.database).toAbsolutePath()
-                : (library ?: userLibrary()).resolve('nextflow').resolve("${site.fileName}.db".toString())
+                ? expandHome(config.database).toAbsolutePath()
+                : (library ?: userLibrary()).resolve('nextflow').resolve("${label ?: site.fileName}.db".toString())
+    }
+
+    /** The user's home as HyperShell sees it: `$HOME`, as Python's `expanduser` reads it. */
+    static String home() {
+        return System.getenv('HOME') ?: System.getProperty('user.home')
     }
 
     /**
-     * HyperShell's user library, where it keeps `main.db` (`hypershell.core.platform`): the
-     * directory a user's HyperShell database lives in when no site is set.
+     * HyperShell's user library (`hypershell.core.platform`): where a user's `main.db` lives when
+     * no site is set. HyperShell run as root uses a system library instead; the plugin keeps a
+     * root run's databases under root's home all the same.
      */
-    static Path userLibrary(String home = System.getProperty('user.home'), String os = System.getProperty('os.name')) {
+    static Path userLibrary(String home = home(), String os = System.getProperty('os.name')) {
         return os?.toLowerCase()?.contains('mac')
                 ? Path.of(home, 'Library', 'HyperShell')
                 : Path.of(home, '.hypershell', 'lib')
+    }
+
+    /** `path` with a leading `~/` (or a bare `~`) read as the user's home, as a shell would. */
+    static Path expandHome(String path, String home = home()) {
+        if( path == '~' )
+            return Path.of(home)
+        return path.startsWith('~/') ? Path.of(home, path.substring(2)) : Path.of(path)
     }
 
     /** The configuration file the cluster and the bridge share (the user's, if they named one). */
@@ -134,10 +153,16 @@ class ManagedCluster {
     void prepare() {
         Files.createDirectories(site)
         if( !config.configFile ) {
-            if( Files.exists(database) )
+            // Claim the file atomically: two runs can never both pass this point with one database,
+            // and SQLite takes an empty file as a new database.
+            Files.createDirectories(database.parent)
+            try {
+                Files.createFile(database)
+            }
+            catch( java.nio.file.FileAlreadyExistsException ignored ) {
                 throw new nextflow.exception.AbortOperationException("The HyperShell database ${database} already exists; " +
                         "a new cluster would re-run another run's unfinished tasks. Set hypershell.database to a new file")
-            Files.createDirectories(database.parent)
+            }
             write(site.resolve(CONFIG), renderConfig(database), false)
         }
         if( config.isRemote() )

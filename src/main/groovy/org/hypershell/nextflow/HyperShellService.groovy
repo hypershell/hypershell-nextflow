@@ -42,6 +42,9 @@ class HyperShellService {
     final Session session
     final Path runDir
     final String runId
+
+    /** The run's name for people and files: `<runName>_<first 8 of runId>`. */
+    final String runLabel
     final long refreshMillis
 
     private final LinkedBlockingQueue<HyperShellTaskHandler> submissions = new LinkedBlockingQueue<>()
@@ -66,11 +69,13 @@ class HyperShellService {
     private final Set<String> zonesThatWorked = new HashSet<>()
     private volatile long lastLaunchCheck
 
-    HyperShellService(HyperShellConfig config, Session session, Path runDir, String runId, long refreshMillis) {
+    HyperShellService(HyperShellConfig config, Session session, Path runDir, String runId, String runLabel,
+                      long refreshMillis) {
         this.config = config
         this.session = session
         this.runDir = runDir
         this.runId = runId
+        this.runLabel = runLabel
         this.refreshMillis = refreshMillis
     }
 
@@ -249,7 +254,7 @@ class HyperShellService {
             Files.createDirectories(runDir)
             final Map<String, String> env
             if( config.isManaged() ) {
-                cluster = new ManagedCluster(runDir, hs, config, python)
+                cluster = new ManagedCluster(runDir, hs, config, python, null, runLabel)
                 cluster.prepare()
                 env = cluster.environment()
             }
