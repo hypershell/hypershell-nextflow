@@ -330,6 +330,13 @@ class ManagedCluster {
         result << '# HyperShell passes the client\'s command line as the arguments.\n'
         result << 'zone="${HYPERSHELL_ZONE:-}"\n'
         result << 'started=$(date +%s)\n'
+        if( !config.isStatic() ) {
+            // Outside static scaling each client is an allocation of its own. When Nextflow itself
+            // runs in a Slurm job, that job's variables would make `srun` a step of it, or fail
+            // ("cpus-per-task set by two different environment variables", Gautschi, job 19044718).
+            result << '# Each client is a job of its own, even when Nextflow runs inside one: drop that job\'s settings.\n'
+            result << 'for name in $(env | sed -n \'s/^\\(SLURM_[A-Za-z0-9_]*\\)=.*/\\1/p\'); do unset "$name"; done\n'
+        }
         result << 'case "$zone" in\n'
         config.zones?.each { String name, ZoneOpts zone ->
             if( zone.launcher )

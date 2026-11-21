@@ -170,7 +170,12 @@ a second instead of HyperShell's default 30), and either local clients or, with 
 per-zone autoscaling. A launcher per zone is rendered into a `launch.sh` that dispatches on
 `$HYPERSHELL_ZONE`; `scaling = 'static'` instead runs the launcher once to start every client of an
 allocation (`srun --ntasks-per-node=1`), because per-client job steps contend with the batch step
-for the first node.
+for the first node. The converse holds outside static scaling, where every client is an allocation
+of its own. Nextflow often runs in a Slurm job itself, the head job many sites ask for. That job's
+`SLURM_*` variables would make an `srun` launcher a step of the head job, or make it fail outright,
+as on Gautschi: "cpus-per-task set by two different environment variables". So `launch.sh` clears
+them before an elastic launch. Static launches keep them, because they mean to run inside the
+allocation.
 
 The cluster never outlives Nextflow. It runs under a small bash watchdog that puts it in a process
 group of its own and holds a pipe from the JVM: when the pipe closes, because the plugin stops the
@@ -362,12 +367,21 @@ On Gautschi, the cpu partition, Lustre scratch, Nextflow from the site's modules
 | Job | What | Result |
 |---|---|---|
 | 19034838 | validation, 1 node, Nextflow 26.04.2 and 25.10.4 | both pass (sum 2870, retry recovers, ignored failure); nothing left running |
-| 19034701 | bench, 3 nodes via `srun`, static scaling; 1000 × 1 s tasks plus 6 × 32-core 20 s tasks | HyperShell 50.2 s; local executor on one node 42.7 s; SMALL split 374/316/316 across the nodes; all six WIDE tasks on the first node; nothing left running |
+| 19034701 | bench, 3 nodes via `srun`, static scaling; 1000 × 1 s tasks plus 6 × 32-core 20 s tasks; database on Lustre scratch | HyperShell 50.2 s (scheduling 38 tasks/s); local executor on one node 42.7 s; SMALL split 374/316/316 across the nodes; all six WIDE tasks on the first node; nothing left running |
+| 19044491 | the same bench, and 3000 empty tasks, with the database in `~/.hypershell/lib/nextflow` (home, NFS); validation | bench 26.1 s (scheduling 77 tasks/s), WIDE spread 4/2; 3000 empty tasks 49.2 s (71/s); validation passes; nothing left running |
+| 19044718 | elastic: Nextflow in a 4-core head job, clients as their own `srun` jobs (dynamic, at most 2, 90 s idle timeout); 600 × 20 s tasks, then one 200 s task | client 1 started at once; client 2 was added 80 s later and took 211 of the burst; it left on its idle timeout while client 1 ran the long task; both client jobs ended `COMPLETED`, none left queued; 454 s |
 
 The bench is a stress test, not a pipeline: a thousand one-second tasks, each doing nothing.
 Real pipelines run fewer, longer tasks, so a per-task overhead of milliseconds disappears into
 minutes of work, and the local executor cannot reach a second node at all. The bench measures
 the plugin's own overhead and how evenly it spreads the work, not what a pipeline gains from it.
+
+Moving the database off scratch halved the bench: 50.2 s to 26.1 s, now ahead of the local
+executor's 42.7 s.
+
+Job 19044718 ran its clients from a head job through a wrapper that cleared `SLURM_*`, the rule
+`launch.sh` now applies itself (decision 10). Its probe showed what happens without the wrapper:
+a plain `srun` from inside the job failed on conflicting settings.
 
 Job 19034701 kept its database in the work directory on Lustre, as the plugin then did. Its time
 went to two things: scheduling (38 tasks/s, median wait 15 s, all of it SQLite commits on Lustre),

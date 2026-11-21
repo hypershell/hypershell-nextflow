@@ -92,7 +92,13 @@ can therefore pile onto one client while other clients sit with cores idle. A zo
 stay in the foreground for the client's life, passing the environment through (HyperShell hands the
 client its key in `HYPERSHELL_SERVER_AUTH`). `srun` does both. `sbatch` needs `--wait`; plain `ssh`
 does not forward the environment, so use HyperShell's own `hs cluster --ssh` in attached mode
-instead. Three failed launches with no client ever connected stop the run with the cluster's log.
+instead. Five quick failed launches in a row, in a zone where no launch has ever worked, stop the
+run with the cluster's log.
+
+Nextflow may run on a login node or in a Slurm job of its own (a head job). Either way each client
+is a job of its own, because the plugin clears the head job's `SLURM_*` variables before it
+launches one. With `scaling = 'static'` they are kept, because those clients run inside the
+allocation.
 
 **An existing HyperShell site.** Submit to a cluster someone else runs (`hs cluster --forever
 --max-retries 0`); the plugin only submits, watches and cancels.

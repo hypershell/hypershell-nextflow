@@ -110,6 +110,31 @@ class ManagedClusterTest extends Specification {
         run('cpu') == 'cpu'
     }
 
+    def 'an elastic launch leaves a surrounding Slurm job behind; a static one runs inside it'() {
+        given:
+        Path root = Files.createTempDirectory('nfhs')
+        def launch = { HyperShellConfig config, String name ->
+            Path site = root.resolve(name)
+            new ManagedCluster(site, Paths.get('/bin/hs'), config, [], root.resolve('lib')).prepare()
+            def builder = new ProcessBuilder('/bin/sh', site.resolve('launch.sh').toString(), 'sh', '-c', 'env | sort')
+            builder.environment().putAll([SLURM_JOB_ID: '42', SLURM_CPUS_PER_TASK: '5', HYPERSHELL_SERVER_AUTH: 'k'])
+            def process = builder.start()
+            def out = process.inputStream.text
+            process.waitFor()
+            return out
+        }
+
+        when:
+        def elastic = launch(new HyperShellConfig(launcher: 'env'), 'elastic')
+        def inside = launch(new HyperShellConfig(launcher: 'env', scaling: 'static'), 'static')
+
+        then:
+        !elastic.contains('SLURM_')
+        elastic.contains('HYPERSHELL_SERVER_AUTH=k')
+        inside.contains('SLURM_JOB_ID=42')
+        inside.contains('SLURM_CPUS_PER_TASK=5')
+    }
+
     def 'the run configuration names its own database, with HyperShell\'s defaults'() {
         when:
         def text = ManagedCluster.renderConfig(Paths.get('/lib "x"/run.db'))
