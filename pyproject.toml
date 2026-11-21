@@ -1,0 +1,23 @@
+# Development tooling for the Python bridge (src/main/resources/org/hypershell/nextflow/bridge.py).
+# Not a package: the bridge ships inside the plugin jar and runs with the interpreter that runs `hs`.
+
+[project]
+name = "nf-hypershell-bridge"
+version = "0.1.0"
+description = "Test environment for the nf-hypershell Python bridge"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "hypershell>=2.9.0a6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+addopts = ["--strict-markers"]
+testpaths = ["tests"]
+markers = ["unit", "integration"]
