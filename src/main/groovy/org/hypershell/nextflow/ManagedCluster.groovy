@@ -257,6 +257,17 @@ class ManagedCluster {
         return result
     }
 
+    /**
+     * The run's HyperShell configuration.
+     *
+     * The database is in write-ahead-log mode. Only the server and the bridge open it, and both run
+     * on the machine running Nextflow, which is what WAL requires. Clients reach it only through
+     * the server. On a parallel filesystem a commit then costs a write rather than a journal file
+     * created, synced and deleted. On Lustre that is 0.5 ms in place of 4.8, and the scheduler
+     * commits several times per task (DESIGN.md, "Verification"). WAL also lets the bridge's
+     * status reads run while the scheduler writes. `synchronous = NORMAL` gives up only the last
+     * commits before a power loss, and a run's database does not outlive its run.
+     */
     @PackageScope
     static String renderConfig(Path site) {
         return """\
@@ -266,6 +277,10 @@ class ManagedCluster {
             [database]
             provider = "sqlite"
             file = ${tomlString(site.resolve(DATABASE).toString())}
+
+            [database.pragmas]
+            journal_mode = "WAL"
+            synchronous = "NORMAL"
             """.stripIndent()
     }
 

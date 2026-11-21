@@ -110,7 +110,7 @@ class ManagedClusterTest extends Specification {
         run('cpu') == 'cpu'
     }
 
-    def 'the run configuration names its own database'() {
+    def 'the run configuration names its own database, in write-ahead-log mode'() {
         when:
         def text = ManagedCluster.renderConfig(Paths.get('/site "x"'))
 
@@ -118,6 +118,7 @@ class ManagedClusterTest extends Specification {
         text.contains('[database]')
         text.contains('provider = "sqlite"')
         text.contains('file = "/site \\"x\\"/task.db"')
+        text.contains('[database.pragmas]\njournal_mode = "WAL"\nsynchronous = "NORMAL"\n')
     }
 
     def 'prepare writes the configuration privately, and the launcher only when there is one'() {

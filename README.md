@@ -83,6 +83,11 @@ hypershell {
 `{zone}` in a launcher stands for the zone's name, so partitions named after zones need one line:
 `launcher = 'srun -p {zone} -N1 -n1 -t 4:00:00'`.
 
+Zones also help when a few wide tasks run among many narrow ones. A HyperShell client accepts a
+task as soon as it asks for work, then waits until it has the cores free. Wide tasks sharing a zone
+can therefore pile onto one client while other clients sit with cores idle. A zone of their own
+(`withLabel: wide { queue = 'wide' }`) gives them clients of their own.
+
 **Launchers.** A launcher must start the client command it is given (appended as arguments) and
 stay in the foreground for the client's life, passing the environment through (HyperShell hands the
 client its key in `HYPERSHELL_SERVER_AUTH`). `srun` does both. `sbatch` needs `--wait`; plain `ssh`
@@ -112,6 +117,10 @@ in `nextflow log`).
 cd work/.hypershell/tiny_turing_1a2b3c4d
 HYPERSHELL_SITE=$PWD HYPERSHELL_CONFIG_FILE=$PWD/config.toml hs list -t nf_process:ALIGN --failed
 ```
+
+The run's database is SQLite in write-ahead-log mode, which keeps scheduling fast on parallel
+filesystems such as Lustre. While the run is live, query it from the machine running Nextflow.
+Once the run ends, any machine can read it.
 
 Ready-to-adapt files are in `examples/`: `elastic.config` (clients as their own Slurm jobs, with
 zones for high-memory and GPU work) and `allocation.config` with `allocation.sbatch` (one job for

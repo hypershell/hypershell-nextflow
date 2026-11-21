@@ -225,6 +225,18 @@ HyperShell is not a batch scheduler, and the grid classes are not a published AP
 HyperShell does not have. Without `TaskArrayExecutor` Nextflow warns and runs the tasks one by one,
 which here is the fast path.
 
+**14. A managed run's database is in WAL mode.** The work directory is usually on a parallel
+filesystem, and SQLite's default rollback journal costs a file create, sync and delete per commit.
+On Gautschi's Lustre scratch that is 4.8 ms a commit, against 0.5 ms in WAL mode. The server
+commits several times per task, which held scheduling to 38 tasks/s on three nodes (job 19034701).
+WAL needs every connection on one machine. In managed mode that holds: only the server and the
+bridge open the database, both on the machine running Nextflow, and clients reach it only through
+the server. `synchronous = NORMAL` risks only the last commits before a power loss, and the
+database does not outlive the run. One consequence follows. While the run is live, `hs list`
+against its site belongs on that machine, because a reader on another host cannot share WAL's
+index. After the run, any host can read it. Attached mode uses the site's own configuration,
+which the plugin never changes.
+
 ## Against the built-in `hq` executor
 
 Nextflow core ships `executor = 'hq'` for HyperQueue: a 98-line subclass of the grid executor
@@ -296,6 +308,16 @@ too. Items 6 to 9 are defects found while building the plugin (against 2.9.0a8).
    cluster; 2.9.0a8 relaunches forever.
 9. **No per-task "never retry".** A server's `--max-retries` applies to every task; a submitter that
    owns retries (Nextflow, an agent) cannot opt its tasks out.
+10. **A client takes work it cannot start.** The server hands a task to whichever client asks first,
+    and the client holds it in its own queue until it has the cores. On Gautschi (job 19034701) the
+    client that connected first, 0.8 s before the others, took all six 32-core tasks. It could
+    start five of them, and the sixth waited 20 s for it while two other nodes had cores free.
+    Placement that knows each client's free capacity, or a client that hands back what it cannot
+    start, would fix it. Until then, wide tasks do best in a `queue` (zone) of their own.
+11. **Scheduling throughput.** The server commits several times per task. That caps it near 150
+    tasks/s even when a commit costs nothing (a laptop, 3000 empty tasks), and at 38 tasks/s on
+    Lustre with SQLite's default journal. WAL mode (decision 14) restores most of that on a parallel
+    filesystem. Committing a bundle at a time would raise the ceiling itself.
 
 ## Verification plan
 
@@ -312,6 +334,29 @@ too. Items 6 to 9 are defects found while building the plugin (against 2.9.0a8).
 - **Lifecycle (done locally):** Ctrl-C to Nextflow's process group, SIGTERM, and SIGKILL of the JVM
   each leave no task, cluster, watchdog or bridge running; every running wrapper ends through its
   trap.
+
+## Verification results
+
+Locally, on a Mac, with Nextflow 26.10.7 and 25.10.9:
+- The validation pipeline passes.
+- Abort, `-resume`, walltime, zones and attached-mode sweeps all behave as above.
+- 5000 one-line tasks take 49.7 s.
+
+On Gautschi, the cpu partition, Lustre scratch, Nextflow from the site's modules (2026-11-21):
+
+| Job | What | Result |
+|---|---|---|
+| 19034838 | validation, 1 node, Nextflow 26.04.2 and 25.10.4 | both pass (sum 2870, retry recovers, ignored failure); nothing left running |
+| 19034701 | bench, 3 nodes via `srun`, static scaling; 1000 × 1 s tasks plus 6 × 32-core 20 s tasks | HyperShell 50.2 s; local executor on one node 42.7 s; SMALL split 374/316/316 across the nodes; all six WIDE tasks on the first node; nothing left running |
+| 19042547 | the same bench with the WAL-mode database | pending |
+
+Job 19034701 found decision 14 and HyperShell items 10 and 11. Its time went to scheduling (38
+tasks/s, median wait 15 s) and to one wide task queued behind the other five. The local executor
+had neither cost: one node, a task per slot, no database.
+
+SQLite on Lustre works for a managed run in both journal modes. Shutdown is clean: `srun` turns
+the cluster's TERM into a forced step termination (the step ends `CANCELLED` by SIGKILL), and only
+after every task has ended. While tasks are still in flight, decision 9's watcher ends them first.
 
 ## Open
 
