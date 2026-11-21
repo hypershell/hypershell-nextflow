@@ -82,11 +82,14 @@ Operations:
              cancelled (following the chain if a retry was itself retried) and counted.
              The keys of `tasks` and the entries of `missing` are the ids as the caller sent them.
 
-    cancel   {"ids": [<uuid>, ...]}  or  {"run": "<nf_run tag value>"}   (exactly one)
+    cancel   {"ids": [<uuid>, ...]}  or  {"run": "<nf_run tag value>"}
+             or  {"owner": "<nf tag value>", "keep_run": "<nf_run tag value>" | null}   (exactly one)
              -> {"cancelled": <int>, "in_flight": [<ids that a client had already taken>]}
              Only unfinished rows (no completion time) are cancelled, by a conditional update, so
              a result that lands at the same moment is never overwritten. `run` selects every task
-             tagged `nf_run:<value>`. A cancelled row a client had taken keeps running on that
+             tagged `nf_run:<value>`; `owner` every task tagged `nf:<value>` (a Nextflow session,
+             which `-resume` keeps) except those of `keep_run`. A cancelled row a client had taken
+             keeps running on that
              client (HyperShell cannot yet stop it); its late result is discarded.
 
     clients  {}
@@ -140,6 +143,7 @@ OPTION_TAGS: Final[frozenset[str]] = frozenset({'group', 'cores', 'memory', 'tim
 
 TASK_FIELDS: Final[frozenset[str]] = frozenset({'args', 'tags', 'zone', 'cores', 'memory', 'timeout'})
 BATCH_TAG: Final[str] = 'nf_batch'
+OWNER_TAG: Final[str] = 'nf'  # the Nextflow session that owns a task; every plugin task carries it
 
 
 class BridgeError(Exception):
@@ -591,21 +595,37 @@ class Bridge:
         return self.guarded(count)
 
     def cancel(self, args: dict[str, Any]) -> dict[str, Any]:
-        require_keys(args, ('ids', 'run'), 'cancel')
-        if ('ids' in args) == ('run' in args):
-            raise BridgeError('request', 'cancel takes exactly one of ids or run')
+        require_keys(args, ('ids', 'run', 'owner', 'keep_run'), 'cancel')
+        if sum(key in args for key in ('ids', 'run', 'owner')) != 1:
+            raise BridgeError('request', 'cancel takes exactly one of ids, run or owner')
+        if 'keep_run' in args and 'owner' not in args:
+            raise BridgeError('request', 'keep_run goes with owner')
+        for key in ('run', 'owner'):
+            if key in args and (not isinstance(args[key], str) or not args[key].strip()):
+                raise BridgeError('request', f'{key} must be a non-empty string')
+        keep_run = args.get('keep_run')
+        if keep_run is not None and (not isinstance(keep_run, str) or not keep_run.strip()):
+            raise BridgeError('request', 'keep_run must be a non-empty string or null')
         if 'run' in args:
-            run = args['run']
-            if not isinstance(run, str) or not run.strip():
-                raise BridgeError('request', 'run must be a non-empty string')
-            return self.guarded(lambda: self._cancel(self.hs, None, run))
+            return self.guarded(lambda: self._cancel(self.hs, None, tag_equals(self.hs, 'nf_run', args['run'])))
+        if 'owner' in args:
+            return self.guarded(lambda: self._cancel_owner(self.hs, args['owner'], keep_run))
         given = check_ids(args)
         if not given:
             return {'cancelled': 0, 'in_flight': []}
         return self.guarded(lambda: self._cancel(self.hs, given, None))
 
+    @classmethod
+    def _cancel_owner(cls, hs: SimpleNamespace, owner: str, keep_run: str | None) -> dict[str, Any]:
+        """Cancel an owner's unfinished tasks, except those of the run that is asking."""
+        where = tag_equals(hs, OWNER_TAG, owner)
+        if keep_run is not None:
+            run = hs.Task.tag['nf_run'].as_string()
+            where = hs.sa.and_(where, hs.sa.or_(run.is_(None), run != keep_run))
+        return cls._cancel(hs, None, where)
+
     @staticmethod
-    def _cancel(hs: SimpleNamespace, given: dict[str, str] | None, run: str | None) -> dict[str, Any]:
+    def _cancel(hs: SimpleNamespace, given: dict[str, str] | None, where: Any) -> dict[str, Any]:
         Task, Session = hs.Task, hs.Session
         open_rows: list[tuple[str, Any]] = []
         if given is not None:
@@ -614,7 +634,7 @@ class Bridge:
                                  .filter(Task.id.in_(chunk), Task.completion_time.is_(None)).all())
         else:
             open_rows = (Session.query(Task.id, Task.client_id)
-                         .filter(tag_equals(hs, 'nf_run', run), Task.completion_time.is_(None)).all())
+                         .filter(where, Task.completion_time.is_(None)).all())
         Session.rollback()  # end the read transaction before writing (SQLite takes its lock on write)
         ids = [str(id) for id, _ in open_rows]
         cancelled = set(cancel_all(hs, ids))

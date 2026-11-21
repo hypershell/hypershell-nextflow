@@ -201,9 +201,17 @@ Rejected: *one long-lived cluster shared by runs.* Two servers on one database r
 in-flight tasks, and a run's teardown must not stop someone else's work. That is what attached mode
 is for.
 
-**11. Tags make the run queryable.** Every task carries `nf_run` (session id), `nf_name`,
-`nf_process`, `nf_hash` and `nf_attempt`. Per-process `hints 'hypershell/tags'` are not used:
-`hints` needs Nextflow 26.04 and the plugin supports 25.10.
+**11. Tags make the run queryable, and name its owner.** Every task carries `nf:<session>`, the
+owner: the Nextflow session, which `-resume` keeps, so `hs list -t nf` tells Nextflow's tasks from
+everything else on a shared site and `-t nf:<key>` selects one instance. `nf_run` names the
+execution, and `nf_run_name`, `nf_process`, `nf_name`, `nf_hash` and `nf_attempt` describe the
+task. Every cancel the plugin makes is scoped to its own ids, its own `nf_run`, or (at the start of
+an attached run) its own session's unfinished rows from earlier runs, which a resumed run reruns in
+new work directories anyway and a killed run never cancelled. A tag cannot say whether an owner
+that never comes back is alive; that needs a lease in HyperShell (proposed upstream as
+`issues/submitter-lease.md`). Until then `hs update --cancel -t nf:<key> --remaining -f` clears one
+by hand. Per-process `hints 'hypershell/tags'` are not used: `hints` needs Nextflow 26.04 and the
+plugin supports 25.10.
 
 **12. Supported Nextflow: 25.10.0 and later.** It is the oldest stable line with the current
 config-scope API and the plugin registry; the build compiles against it and CI runs 25.10, 26.04

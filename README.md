@@ -21,7 +21,8 @@ What you get over a job per task:
   its `time` limit or a signal reports `128 + N`, as on Slurm, so existing retry rules work;
   HyperShell's own conditions (a task asking for more cores than a client has) fail with a message
   that says so, never as success.
-- **A queryable record.** `hs list -t nf_run_name:tiny_turing nf_process:ALIGN --failed`.
+- **A queryable record.** `hs list -t nf_run_name:tiny_turing nf_process:ALIGN --failed`; every
+  Nextflow task carries `nf:<session>`, so `hs list -t nf` finds them all on a shared site.
 
 ## Get Started
 
@@ -97,6 +98,13 @@ hypershell {
     site = '/depot/mylab/hypershell'
 }
 ```
+
+Every task the plugin submits carries the tag `nf:<session>`, so a shared site can tell Nextflow's
+tasks from the rest (`hs list -t nf`) and one Nextflow instance's from another's. A resumed run
+cancels whatever an earlier run of its session left unfinished. A run that is killed outright and
+never resumed leaves its queued tasks behind; clear them with
+`hs update --cancel -t nf:<session-id> --remaining -f` (the session id is in `.nextflow.log` and
+in `nextflow log`).
 
 **Looking at a run.** Each run's site is `<workDir>/.hypershell/<runName>_<id>/`:
 

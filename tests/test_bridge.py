@@ -277,8 +277,21 @@ def test_cancel_by_run_past_the_chunk_size(bridge, empty):
     assert bridge.call('cancel', ids=ids)['cancelled'] == 0
 
 
+def test_cancel_by_owner_keeps_the_asking_run(bridge, empty):
+    hs = empty
+    old = [task_spec(f'echo old {n}', tags={'nf': 'session-a', 'nf_run': 'run-1'}) for n in range(3)]
+    new = [task_spec('echo new', tags={'nf': 'session-a', 'nf_run': 'run-2'})]
+    other = [task_spec('echo other', tags={'nf': 'session-b', 'nf_run': 'run-9'}), task_spec('echo outside')]
+    ids = bridge.call('submit', tasks=old + new + other)['ids']
+    complete(hs, ids[2], 0)
+    assert bridge.call('cancel', owner='session-a', keep_run='run-2') == {'cancelled': 2, 'in_flight': []}
+    assert [task.exit_status for task in rows(hs, ids)] == [-1, -1, 0, None, None, None]
+    assert bridge.call('cancel', owner='session-a')['cancelled'] == 1   # without keep_run, every run
+
+
 @pytest.mark.parametrize('args', [{}, {'ids': [], 'run': 'x'}, {'run': ''}, {'run': 5}, {'ids': ['nope']},
-                                  {'ids': 'abc'}])
+                                  {'ids': 'abc'}, {'owner': ''}, {'run': 'x', 'owner': 'y'},
+                                  {'run': 'x', 'keep_run': 'y'}, {'owner': 'x', 'keep_run': ''}])
 def test_cancel_refuses_bad_arguments(bridge, args):
     assert bridge.fail('cancel', **args)['kind'] == 'request'
 

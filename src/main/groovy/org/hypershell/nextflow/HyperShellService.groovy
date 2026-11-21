@@ -266,6 +266,8 @@ class HyperShellService {
                      "run tag nf_run:${runId}"
             if( cluster != null )
                 cluster.start(config.port ?: freePort())
+            else
+                sweepSession()
             started = true
             return true
         }
@@ -280,6 +282,28 @@ class HyperShellService {
             rest.each { HyperShellTaskHandler handler -> handler.onSubmitFailed(error) }
             abort(error)
             return false
+        }
+    }
+
+    /**
+     * In attached mode, cancel what an earlier run of this session left unfinished. A resumed run
+     * reruns those tasks in new work directories, so the old rows would only duplicate the work;
+     * a run killed outright (SIGKILL, out of memory) never got to cancel them itself. A managed
+     * run's database is new, so there is nothing to sweep. Never fatal.
+     */
+    private void sweepSession() {
+        final owner = session.uniqueId?.toString()
+        if( owner == null )
+            return
+        try {
+            final result = bridge.call('cancel', [owner: owner, keep_run: runId], 120_000)
+            final count = (result.cancelled ?: 0) as int
+            if( count > 0 )
+                log.warn "[HYPERSHELL] Cancelled ${count} unfinished task(s) an earlier run of this session left in " +
+                         "HyperShell (tag nf:${owner}); Nextflow runs them again as needed"
+        }
+        catch( BridgeException e ) {
+            log.warn "[HYPERSHELL] Cannot sweep an earlier run's unfinished tasks: ${e.message}"
         }
     }
 
