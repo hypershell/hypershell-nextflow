@@ -1,0 +1,23 @@
+# Gradle and build output
+.gradle/
+build/
+.kotlin/
+
+# Nextflow runs (validation/, local trials)
+.nextflow*
+work/
+
+# Python (the bridge's test environment)
+__pycache__/
+*.py[oc]
+.venv/
+.pytest_cache/
+
+# Local, never committed: registry token, private review notes
+.env
+.security/
+
+# IDEs
+.idea/
+*.iml
+.vscode/

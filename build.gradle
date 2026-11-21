@@ -1,0 +1,33 @@
+// SPDX-FileCopyrightText: 2026 Geoffrey Lentner
+// SPDX-License-Identifier: Apache-2.0
+
+plugins {
+    id 'io.nextflow.nextflow-plugin' version '1.0.0-beta.16'
+}
+
+version = '0.1.0'
+
+nextflowPlugin {
+    // The oldest stable line with the current config-scope API and the plugin registry.
+    // The build compiles against exactly this version (DESIGN.md, decision 12).
+    nextflowVersion = '25.10.0'
+
+    provider = 'HyperShell'
+    description = 'Run Nextflow tasks on HyperShell: elastic many-task clients, batched submission, one cluster per run'
+    className = 'org.hypershell.nextflow.HyperShellPlugin'
+    extensionPoints = [
+        'org.hypershell.nextflow.HyperShellExecutor',
+        'org.hypershell.nextflow.HyperShellConfig',
+    ]
+
+    registry {
+        // From the environment only, never a command-line property (it would show in the process list).
+        apiKey = System.getenv('NPR_API_KEY')
+        url = System.getenv('NPR_API_URL')
+    }
+}
+
+// The bridge's own tests import it from the resource tree; their bytecode caches are not part of the plugin.
+processResources {
+    exclude '**/__pycache__/**'
+}
