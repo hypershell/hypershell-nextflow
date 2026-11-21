@@ -29,14 +29,14 @@ import nextflow.exception.ProcessException
  * the last known rows and reports `available == false`; handlers then wait or fall back to the
  * work directory, and never fail a task over it.
  */
-@Slf4j
+@Slf4j(category = 'nextflow.hypershell.HyperShellService')
 @CompileStatic
 class HyperShellService {
 
     static final String BRIDGE = 'bridge.py'
 
-    /** Failed client launches, with no client ever connected, before the run is stopped. */
-    static final int MAX_LAUNCH_FAILURES = 3
+    /** Quick failed launches in a row, in a zone that never worked, before the run is stopped. */
+    static final int MAX_LAUNCH_FAILURES = 5
 
     final HyperShellConfig config
     final Session session
@@ -62,7 +62,8 @@ class HyperShellService {
     private volatile long lastWarning
     private volatile boolean clusterFailureReported
     private volatile boolean bridgeFailureReported
-    private volatile int launchFailures
+    private final Map<String, Integer> launchFailures = new HashMap<>()
+    private final Set<String> zonesThatWorked = new HashSet<>()
     private volatile long lastLaunchCheck
 
     HyperShellService(HyperShellConfig config, Session session, Path runDir, String runId, long refreshMillis) {
@@ -121,11 +122,16 @@ class HyperShellService {
                         flushCancellations()
                     continue
                 }
-                // Let a burst of submissions gather into one request.
-                Thread.sleep(100)
                 final List<HyperShellTaskHandler> batch = [first]
-                submissions.drainTo(batch, config.submitBatchSize - 1)
                 try {
+                    // Let a burst of submissions gather into one request.
+                    Thread.sleep(100)
+                    submissions.drainTo(batch, config.submitBatchSize - 1)
+                    if( startError != null ) {
+                        // Queued while the start was failing: the same reason applies.
+                        failAll(batch, startError)
+                        continue
+                    }
                     if( !started && !startRuntime(batch) )
                         continue
                     flushCancellations()
@@ -145,12 +151,16 @@ class HyperShellService {
             }
             catch( InterruptedException ignored ) {
                 Thread.currentThread().interrupt()
-                return
+                break
             }
             catch( Throwable t ) {
                 log.error "[HYPERSHELL] Unexpected error in the submitter: ${t.message}", t
             }
         }
+        // Whatever is still queued when the worker ends gets its answer too.
+        final List<HyperShellTaskHandler> left = []
+        submissions.drainTo(left)
+        failAll(left, new ProcessException('The run ended before the task could be submitted to HyperShell'))
     }
 
     /**
@@ -177,7 +187,8 @@ class HyperShellService {
         long delay = 1000
         for( int attempt = 1; attempt <= 6; attempt++ ) {
             try {
-                final result = bridge.call('submit', [tasks: records, batch: token], 120_000)
+                // Only a retry can find its batch already written (a lost response), so only a retry looks.
+                final result = bridge.call('submit', [tasks: records, batch: token, replay: attempt > 1], 120_000)
                 final ids = result.ids as List<String>
                 if( ids == null || ids.size() != live.size() )
                     throw new BridgeException('internal', "the bridge returned ${ids?.size()} ids for ${live.size()} tasks")
@@ -238,7 +249,7 @@ class HyperShellService {
             Files.createDirectories(runDir)
             final Map<String, String> env
             if( config.isManaged() ) {
-                cluster = new ManagedCluster(runDir, hs, config)
+                cluster = new ManagedCluster(runDir, hs, config, python)
                 cluster.prepare()
                 env = cluster.environment()
             }
@@ -377,36 +388,44 @@ class HyperShellService {
     }
 
     /**
-     * Clients that keep failing to start, with none ever registered, mean the launcher is wrong (an
-     * account, a partition, a missing `hs` on the nodes): tasks would wait forever. HyperShell
-     * 2.9.0a8 only logs each failed launch and tries again, so the cluster's log is read here.
-     * A client still waiting in a batch queue is not a failure; only launches that exit are.
+     * A launcher that cannot start clients leaves tasks waiting forever: HyperShell 2.9.0a8 logs a
+     * failed launch and tries again, every scaling period, without end. `launch.sh` reports each
+     * launch's end (zone, status, seconds) to the cluster's log, and this reads those reports.
+     * - With static scaling there is one launch for the whole run; if it ends while tasks are in
+     *   flight, no client will ever serve them again.
+     * - Otherwise a zone fails when `MAX_LAUNCH_FAILURES` launches in a row ended non-zero within a
+     *   minute and none of its launches ever ran longer: a zone that worked before (a launch that
+     *   lived) is having a transient problem, and a client still waiting in a batch queue has not
+     *   ended at all. Zones are counted apart, so a broken GPU zone is found behind a working CPU one.
      */
     private String launchFailure() {
         final now = System.currentTimeMillis()
         if( now - lastLaunchCheck < 5_000 )
             return null
         lastLaunchCheck = now
-        final List<String> lines = cluster.newLaunchFailures()
-        if( !lines )
-            return null
-        launchFailures += lines.size()
-        lines.each { String line -> log.warn "[HYPERSHELL] A client launch failed: ${line.trim()} -- see ${cluster.logFile}" }
-        if( launchFailures < MAX_LAUNCH_FAILURES )
-            return null
-        final Map clients
-        try {
-            clients = bridge.call('clients', [:])
+        for( ManagedCluster.LaunchExit exit : cluster.newLaunchExits() ) {
+            final quick = exit.status != 0 && exit.seconds < 60
+            if( exit.status != 0 )
+                log.warn "[HYPERSHELL] A client launch for zone '${exit.zone}' ended with status ${exit.status} after " +
+                         "${exit.seconds} s -- see ${cluster.logFile}"
+            if( config.isStatic() && !inflight.isEmpty() )
+                return "The launcher that started this run's clients ended (status ${exit.status} after ${exit.seconds} s), " +
+                       "so no task can run. Check hypershell.launcher. Last lines of ${cluster.logFile}:\n" +
+                       ManagedCluster.tail(cluster.logFile, 15)
+            if( !quick ) {
+                zonesThatWorked.add(exit.zone)
+                launchFailures.remove(exit.zone)
+                continue
+            }
+            final count = (launchFailures.get(exit.zone) ?: 0) + 1
+            launchFailures.put(exit.zone, count)
+            if( count >= MAX_LAUNCH_FAILURES && !zonesThatWorked.contains(exit.zone) )
+                return "${count} client launches in a row for zone '${exit.zone}' failed within a minute, so its tasks " +
+                       "cannot run. Check ${exit.zone == 'default' ? 'hypershell.launcher' : "the launcher for zone '${exit.zone}'"}: " +
+                       "it must start the client it is given and stay in the foreground for the client's life. " +
+                       "Last lines of ${cluster.logFile}:\n" + ManagedCluster.tail(cluster.logFile, 15)
         }
-        catch( BridgeException e ) {
-            return null
-        }
-        if( ((clients.registered ?: 0) as int) > 0 )
-            return null
-        return "${launchFailures} client launches failed and no client ever connected, so no task can run. " +
-               "Check hypershell.launcher (and hypershell.zones): it must start the client it is given and stay " +
-               "in the foreground for the client's life. Last lines of ${cluster.logFile}:\n" +
-               ManagedCluster.tail(cluster.logFile, 15)
+        return null
     }
 
     private void abort(Throwable error) {

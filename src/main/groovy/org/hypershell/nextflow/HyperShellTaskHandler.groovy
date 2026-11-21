@@ -24,7 +24,7 @@ import nextflow.trace.TraceRecord
  * happened (DESIGN.md, decision 4). A handler never throws from a status check: a check that
  * throws makes Nextflow kill and fail the task, and nothing about a status read is worth that.
  */
-@Slf4j
+@Slf4j(category = 'nextflow.hypershell.HyperShellTaskHandler')
 @CompileStatic
 class HyperShellTaskHandler extends TaskHandler {
 
@@ -42,7 +42,7 @@ class HyperShellTaskHandler extends TaskHandler {
     private Map<String, Object> requested
     private long completedSince
     private long missingSince
-    private long lastFallbackCheck
+    private final Map<String, Long> lastFallbackCheck = new HashMap<>()
 
     HyperShellTaskHandler(TaskRun task, HyperShellExecutor executor) {
         super(task)
@@ -128,7 +128,7 @@ class HyperShellTaskHandler extends TaskHandler {
             final boolean started
             if( !service.isAvailable() )
                 // Rows may be stale while the bridge is down: the work directory decides.
-                started = fallbackDue() && (Files.exists(startFile) || Files.exists(exitFile))
+                started = fallbackDue('start') && (Files.exists(startFile) || Files.exists(exitFile))
             else if( row == null )
                 // A row that vanished before the task started is settled by the completion check.
                 started = service.isMissing(hsId)
@@ -169,7 +169,7 @@ class HyperShellTaskHandler extends TaskHandler {
 
         // While the bridge is down every row is stale, so the work directory alone can say a task ended.
         if( !service.isAvailable() ) {
-            if( fallbackDue() ) {
+            if( fallbackDue('end') ) {
                 final exit = readExitFile()
                 if( exit != null )
                     return complete(exit)
@@ -212,13 +212,17 @@ class HyperShellTaskHandler extends TaskHandler {
         // directory was not there, `bash` was missing) will never write it, so it gets a short grace.
         completedSince = completedSince ?: now
         refreshDirectory()
-        final neverBegan = hsExit != null && hsExit > 0 && !Files.exists(startFile)
+        final neverBegan = hsExit != null && hsExit > 0 && !Files.exists(startFile) && !Files.exists(outputFile)
         final grace = ExitStatus.isSignal(hsExit) || neverBegan ? Math.min(30_000L, exitReadTimeoutMillis) : exitReadTimeoutMillis
         if( now - completedSince <= grace )
             return false
-        if( neverBegan )
-            return fail("The task's command exited with status ${hsExit} before Nextflow's wrapper began on " +
-                        "${row.client_host ?: 'its HyperShell client'}: ${launchLog()}")
+        if( neverBegan ) {
+            // `exec` makes HyperShell's status the command's own, so it is kept for errorStrategy.
+            fail("The task's command exited with status ${hsExit} before Nextflow's wrapper began on " +
+                 "${row.client_host ?: 'its HyperShell client'}: ${launchLog()}")
+            task.exitStatus = hsExit
+            return true
+        }
         if( hsExit == ExitStatus.CANCELLED )
             return fail(ExitStatus.explain(hsExit, request()))
         if( ExitStatus.isSignal(hsExit) )
@@ -277,11 +281,13 @@ class HyperShellTaskHandler extends TaskHandler {
         }
     }
 
-    private boolean fallbackDue() {
+    /** Whether a work-directory check of `kind` (start, end) is due while the bridge is down. */
+    private boolean fallbackDue(String kind) {
         final now = System.currentTimeMillis()
-        if( now - lastFallbackCheck < Math.max(5_000L, (long) (exitReadTimeoutMillis / 10)) )
+        final last = lastFallbackCheck.get(kind) ?: 0L
+        if( now - last < Math.max(5_000L, (long) (exitReadTimeoutMillis / 10)) )
             return false
-        lastFallbackCheck = now
+        lastFallbackCheck.put(kind, now)
         return true
     }
 

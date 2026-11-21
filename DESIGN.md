@@ -173,19 +173,29 @@ group of its own and holds a pipe from the JVM: when the pipe closes, because th
 cluster or because the JVM died (SIGKILL, an out-of-memory kill, Nextflow's third Ctrl-C, which skips
 `Executor.shutdown()`), the watchdog terminates the whole group, then kills what is left five seconds
 later. The group holds launcher children such as `srun`, so their allocations go too, and local
-tasks. The watchdog survives a terminal's Ctrl-C (a no-op trap, so tasks keep the default SIGINT
-disposition), as does the bridge (it ignores SIGINT and ends at end of input): Nextflow then stops
+tasks. The watchdog survives a terminal's Ctrl-C (a no-op trap), as does the bridge (it ignores SIGINT and ends at end of input): Nextflow then stops
 them in order. At `Executor.shutdown()`, after Nextflow has killed what it meant to kill, tasks still
 in flight get one `killPoll` to stop through their watchers and write `.exitcode`, and the pipe is
 closed. There is no SIGUSR1 drain: HyperShell 2.9.0a8's autoscaling cluster does not finish one, and
-by then there is nothing left to drain.
+by then there is nothing left to drain. `hs` itself is started through a one-line Python `exec`
+that restores SIGINT's default: a JVM started with SIGINT ignored (`nextflow -bg`) would pass that on
+to the cluster and its tasks, which would then ignore HyperShell's first walltime signal, and bash
+cannot undo an inherited ignore.
 
-A cluster that dies mid-run fails the run with the tail of its log. So do three failed client
-launches with no client ever connected: HyperShell 2.9.0a8 only logs a failed launch and retries it
-forever, so a wrong account or partition would otherwise leave every task waiting. The plugin reads
-those lines from the cluster's log and asks the bridge whether any client ever registered. A
-client still waiting in a batch queue is not a failure. A `site` that already holds a database is
-refused: a new server would re-run the old run's unfinished tasks.
+A cluster that dies mid-run fails the run with the tail of its log. So does a launcher that cannot
+start clients: HyperShell 2.9.0a8 only logs a failed launch and retries it every scaling period,
+forever, so a wrong account or partition would otherwise leave tasks waiting. `launch.sh` does not
+`exec` the launcher; when it ends, the script reports its zone, status and run time to the cluster's
+log, and the plugin reads those reports. A zone fails after five launches in a row that ended
+non-zero within a minute, if none of its launches ever lived longer (a zone that worked before is
+having a transient problem; a client still waiting in a batch queue has not ended at all). Zones are
+counted apart, so a broken GPU zone is found behind a working CPU one. With static scaling there is
+one launch for the run, and its end while tasks are in flight is fatal. A `site` that already holds a
+database is refused: a new server would re-run the old run's unfinished tasks.
+
+The plugin logs under `nextflow.hypershell.*`: Nextflow's console shows only the `nextflow`
+package, and a warning or an abort reason that reached only `.nextflow.log` would leave a user
+looking at a bare `[FAILED]`.
 
 Rejected: *one long-lived cluster shared by runs.* Two servers on one database revert each other's
 in-flight tasks, and a run's teardown must not stop someone else's work. That is what attached mode

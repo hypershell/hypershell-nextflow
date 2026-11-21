@@ -333,7 +333,7 @@ def test_a_replayed_batch_returns_the_first_ids(bridge, empty):
     tasks = [task_spec(f'echo {n}', tags={'nf_run': 'r'}) for n in range(3)]
     first = bridge.call('submit', tasks=tasks, batch='b-1')
     assert first['replayed'] is False
-    again = bridge.call('submit', tasks=tasks, batch='b-1')
+    again = bridge.call('submit', tasks=tasks, batch='b-1', replay=True)
     assert again == {'ids': first['ids'], 'replayed': True}
     assert count(empty) == 3
     (row,) = rows(empty, [first['ids'][0]])
@@ -342,8 +342,30 @@ def test_a_replayed_batch_returns_the_first_ids(bridge, empty):
 
 def test_a_batch_token_reused_for_other_tasks_is_refused(bridge, empty):
     bridge.call('submit', tasks=[task_spec('echo a')], batch='b-2')
-    assert bridge.fail('submit', tasks=[task_spec('echo b')], batch='b-2')['kind'] == 'request'
+    assert bridge.fail('submit', tasks=[task_spec('echo b')], batch='b-2', replay=True)['kind'] == 'request'
     assert count(empty) == 1
+
+
+def test_a_first_attempt_does_not_look_for_its_batch(bridge, empty):
+    """Without replay the token is only stored: the same token twice inserts twice (a caller bug, not a retry)."""
+    bridge.call('submit', tasks=[task_spec('echo a')], batch='b-3')
+    bridge.call('submit', tasks=[task_spec('echo a')], batch='b-3')
+    assert count(empty) == 2
+
+
+def test_tag_selection_compiles_for_postgresql():
+    """The run and batch lookups must compile to ->> on PostgreSQL (`.astext` does not exist there)."""
+    import importlib.util
+    from types import SimpleNamespace
+    from sqlalchemy.dialects import postgresql, sqlite
+    from conftest import BRIDGE
+    spec = importlib.util.spec_from_file_location('bridge_module', BRIDGE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    from hypershell.data.model import Task
+    clause = module.tag_equals(SimpleNamespace(Task=Task), 'nf_run', 'abc')
+    assert '->>' in str(clause.compile(dialect=postgresql.dialect()))
+    assert 'JSON_EXTRACT' in str(clause.compile(dialect=sqlite.dialect())).upper()
 
 
 @pytest.mark.parametrize('batch', ['', 5, 'x' * 121])

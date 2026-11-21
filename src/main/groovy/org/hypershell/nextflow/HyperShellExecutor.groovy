@@ -27,7 +27,7 @@ import org.pf4j.ExtensionPoint
  * the run before anything is submitted, and leaves everything that runs (bridge, cluster) to the
  * service, which starts with the first submission.
  */
-@Slf4j
+@Slf4j(category = 'nextflow.hypershell.HyperShellExecutor')
 @ServiceName('hypershell')
 @CompileStatic
 class HyperShellExecutor extends Executor implements ExtensionPoint {

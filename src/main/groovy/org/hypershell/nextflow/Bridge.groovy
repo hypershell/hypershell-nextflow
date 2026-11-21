@@ -29,7 +29,7 @@ import groovy.util.logging.Slf4j
  * `restartBackoff`) and repeats the `hello` handshake. Callers decide which kinds are transient:
  * see `BridgeException.isTransient()`.
  */
-@Slf4j
+@Slf4j(category = 'nextflow.hypershell.Bridge')
 @CompileStatic
 class Bridge implements Closeable {
 

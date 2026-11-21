@@ -50,12 +50,14 @@ Operations:
     submit   {"tasks": [{"args": <str>, "tags": {<str>: <str|int|float|bool>} | null,
                          "zone": <str|null>, "cores": <int|null>, "memory": <int bytes|null>,
                          "timeout": <int seconds|null>}, ...],
-              "batch": <str|null>}
+              "batch": <str|null>, "replay": <bool>}
              -> {"ids": [<uuid>, ...], "replayed": <bool>}     one id per task, in input order
-             `batch` makes a retried request safe: every task is tagged `nf_batch:<batch>`, and a
-             request whose batch is already in the database (an earlier attempt committed, but its
-             response was lost) returns the ids of those rows, matched by `args`, with
-             `replayed: true`, instead of inserting the tasks a second time.
+             `batch` makes a retried request safe: every task is tagged `nf_batch:<batch>`. With
+             `"replay": true` (a retry of the same request), a batch already in the database (an
+             earlier attempt committed, but its response was lost) returns the ids of those rows,
+             matched by `args`, with `replayed: true`, instead of inserting the tasks a second
+             time. The lookup scans tags (HyperShell has no tag index), so a first attempt, which
+             cannot have been committed before, skips it.
              `args` is stored verbatim (stripped of surrounding blanks): a `#` is not a comment
              and no inline tag is read. It must be one line (no CR, LF or NUL). Tags follow
              HyperShell's rules for JSON-sourced tags: a non-empty text key and a scalar value
@@ -487,8 +489,11 @@ class Bridge:
                 'provider': provider, 'database': database, 'site': os.environ.get('HYPERSHELL_SITE')}
 
     def submit(self, args: dict[str, Any]) -> dict[str, Any]:
-        require_keys(args, ('tasks', 'batch'), 'submit')
+        require_keys(args, ('tasks', 'batch', 'replay'), 'submit')
         batch = args.get('batch')
+        replay = args.get('replay', False)
+        if not isinstance(replay, bool):
+            raise BridgeError('request', 'replay must be true or false')
         if batch is not None and (not isinstance(batch, str) or not batch.strip() or len(batch) > 120):
             raise BridgeError('request', 'batch must be a non-empty string of at most 120 characters')
         tasks = args.get('tasks')
@@ -509,10 +514,11 @@ class Bridge:
         if batch is not None:
             for item in checked:
                 item['tags'] = {**(item['tags'] or {}), BATCH_TAG: batch}
-        return self.guarded(lambda: self._submit(self.hs, checked, batch))
+        return self.guarded(lambda: self._submit(self.hs, checked, batch if replay else None))
 
     @staticmethod
     def _submit(hs: SimpleNamespace, checked: list[dict[str, Any]], batch: str | None) -> dict[str, Any]:
+        """Insert the tasks; with `batch` (a replayed request), first return that batch's rows if present."""
         Task, Session = hs.Task, hs.Session
         if batch is not None:
             earlier = {args: str(id) for id, args in
@@ -620,10 +626,9 @@ class Bridge:
 
 def tag_equals(hs: SimpleNamespace, key: str, value: str) -> Any:
     """A text tag equal to `value`, on SQLite and PostgreSQL (as hypershell-mcp selects tags)."""
-    Task = hs.Task
-    if hs.db.engine.dialect.name == 'sqlite':
-        return hs.sa.func.json_extract(Task.tag, f'$."{key}"') == value
-    return Task.tag[key].astext == value
+    # `as_string()` compiles to JSON_EXTRACT on SQLite and `->>` on PostgreSQL. (`.astext` exists
+    # only on the PostgreSQL JSON comparator, and HyperShell's `tag` is the generic JSON type.)
+    return hs.Task.tag[key].as_string() == value
 
 
 def cancel_all(hs: SimpleNamespace, ids: list[str]) -> list[str]:

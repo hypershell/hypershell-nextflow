@@ -20,7 +20,7 @@ import groovy.util.logging.Slf4j
  * SQLite database, the TLS certificate HyperShell generates there for launched clients to find,
  * the launcher script and the cluster's log.
  */
-@Slf4j
+@Slf4j(category = 'nextflow.hypershell.ManagedCluster')
 @CompileStatic
 class ManagedCluster {
 
@@ -31,6 +31,7 @@ class ManagedCluster {
 
     final Path site
     final Path hs
+    final List<String> python
     final HyperShellConfig config
 
     /**
@@ -62,16 +63,34 @@ class ManagedCluster {
         done
         '''.stripIndent()
 
-    private static final java.util.regex.Pattern LAUNCH_FAILED = ~/Autoscale client \(\d+\) exited with status (-?\d+)/
+    /**
+     * Runs `hs` with SIGINT back at its default. A process started with SIGINT ignored (as
+     * `nextflow -bg` starts the JVM) passes that on, bash cannot undo it, and the tasks would then
+     * ignore HyperShell's first walltime signal. Python can.
+     */
+    static final String RESET_SIGINT =
+            'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])'
+
+    /** The line `launch.sh` writes (to the cluster's log) when a launcher ends. */
+    static final java.util.regex.Pattern LAUNCH_EXIT = ~/nf-hypershell: launcher exited zone=(\S*) status=(-?\d+) seconds=(\d+)/
+
+    /** One ended launch, as `launch.sh` reported it. */
+    @groovy.transform.Immutable
+    static class LaunchExit {
+        String zone
+        int status
+        long seconds
+    }
 
     private Process process
     private Writer watchdogInput
     private volatile boolean stopping
     private long logOffset
 
-    ManagedCluster(Path site, Path hs, HyperShellConfig config) {
+    ManagedCluster(Path site, Path hs, HyperShellConfig config, List<String> python = []) {
         this.site = site
         this.hs = hs
+        this.python = python
         this.config = config
     }
 
@@ -111,7 +130,10 @@ class ManagedCluster {
         final command = command(port)
         log.info "[HYPERSHELL] Starting a HyperShell cluster for this run in ${site}"
         log.debug "[HYPERSHELL] Cluster command: ${command.join(' ')}"
-        final wrapped = ['/bin/bash', '-c', WATCHDOG, 'nf-hypershell-cluster'] + command
+        final List<String> wrapped = ['/bin/bash', '-c', WATCHDOG, 'nf-hypershell-cluster']
+        if( python )
+            wrapped.addAll(python + ['-c', RESET_SIGINT])
+        wrapped.addAll(command)
         final builder = new ProcessBuilder(wrapped)
         builder.directory(site.toFile())
         builder.environment().clear()
@@ -144,8 +166,13 @@ class ManagedCluster {
      */
     void stop(boolean inFlight = false) {
         stopping = true
-        if( process == null || !process.isAlive() )
+        if( process == null )
             return
+        if( !process.isAlive() ) {
+            // The cluster ended on its own; the rest of its group (launched `srun`s) may not have.
+            closeWatchdog()
+            return
+        }
         if( inFlight && config.killPoll.toMillis() > 0 ) {
             final grace = Math.min(config.killPoll.toMillis() + 2_000L, config.stopTimeout.toMillis())
             log.debug "[HYPERSHELL] Giving running tasks ${grace} ms to stop before the cluster is terminated"
@@ -154,12 +181,16 @@ class ManagedCluster {
         terminate()
     }
 
-    private void terminate() {
-        final tree = process.toHandle().descendants().toList()
+    private void closeWatchdog() {
         try {
             watchdogInput?.close()
         }
         catch( IOException ignored ) { }
+    }
+
+    private void terminate() {
+        final tree = process.toHandle().descendants().toList()
+        closeWatchdog()
         if( process.waitFor(Math.max(10_000L, config.stopTimeout.toMillis()), TimeUnit.MILLISECONDS) ) {
             log.debug "[HYPERSHELL] Cluster stopped (exit ${process.exitValue()})"
             return
@@ -169,9 +200,9 @@ class ManagedCluster {
         process.destroyForcibly()
     }
 
-    /** Lines the cluster logged since the last call about client launches that exited non-zero. */
-    List<String> newLaunchFailures() {
-        final List<String> result = []
+    /** The launches `launch.sh` reported ending since the last call. */
+    List<LaunchExit> newLaunchExits() {
+        final List<LaunchExit> result = []
         try {
             final file = logFile.toFile()
             if( !file.exists() || file.length() <= logOffset )
@@ -180,9 +211,9 @@ class ManagedCluster {
                 reader.seek(logOffset)
                 String line
                 while( (line = reader.readLine()) != null ) {
-                    final match = LAUNCH_FAILED.matcher(line)
-                    if( match.find() && match.group(1) != '0' )
-                        result << line
+                    final match = LAUNCH_EXIT.matcher(line)
+                    if( match.find() )
+                        result << new LaunchExit(match.group(1), match.group(2) as int, match.group(3) as long)
                 }
                 logOffset = reader.filePointer
             }
@@ -239,26 +270,35 @@ class ManagedCluster {
     }
 
     /**
-     * The launcher HyperShell runs once per client, with the client's command line as arguments
-     * and the client's zone in `HYPERSHELL_ZONE`. A zone with a launcher of its own uses it; any
-     * other uses `hypershell.launcher`, with `{zone}` standing for the zone's name.
+     * The launcher HyperShell runs once per client (once for all of them, with static scaling), with
+     * the client's command line as arguments and the client's zone in `HYPERSHELL_ZONE`. A zone with
+     * a launcher of its own uses it; any other uses `hypershell.launcher`, with `{zone}` standing for
+     * the zone's name. The launcher is not exec'd: when it ends, the script reports its zone, status
+     * and run time to the cluster's log, which is how the plugin tells a launcher that cannot start
+     * clients (HyperShell 2.9.0a8 only retries it) from one that ran and finished. On teardown the
+     * whole group is terminated, the script included, so nothing is reported then.
      */
     @PackageScope
     static String renderLauncher(HyperShellConfig config) {
         final result = new StringBuilder()
         result << '#!/bin/sh\n'
-        result << '# Written by nf-hypershell: start one HyperShell client for the zone in $HYPERSHELL_ZONE.\n'
+        result << '# Written by nf-hypershell: start a HyperShell client for the zone in $HYPERSHELL_ZONE.\n'
         result << '# HyperShell passes the client\'s command line as the arguments.\n'
-        result << 'case "${HYPERSHELL_ZONE:-}" in\n'
+        result << 'zone="${HYPERSHELL_ZONE:-}"\n'
+        result << 'started=$(date +%s)\n'
+        result << 'case "$zone" in\n'
         config.zones?.each { String name, ZoneOpts zone ->
             if( zone.launcher )
-                result << "    ${shellQuote(name)}) exec ${withZone(zone.launcher)} \"\$@\" ;;\n"
+                result << "    ${shellQuote(name)}) ${withZone(zone.launcher)} \"\$@\" ;;\n"
         }
         if( config.launcher )
-            result << "    *) exec ${withZone(config.launcher)} \"\$@\" ;;\n"
+            result << "    *) ${withZone(config.launcher)} \"\$@\" ;;\n"
         else
-            result << '    *) echo "nf-hypershell: no launcher for zone \'${HYPERSHELL_ZONE:-}\'" >&2; exit 64 ;;\n'
+            result << '    *) echo "nf-hypershell: no launcher for zone \'$zone\'" >&2; (exit 64) ;;\n'
         result << 'esac\n'
+        result << 'status=$?\n'
+        result << 'echo "nf-hypershell: launcher exited zone=${zone:-default} status=$status seconds=$(( $(date +%s) - started ))" >&2\n'
+        result << 'exit $status\n'
         return result.toString()
     }
 

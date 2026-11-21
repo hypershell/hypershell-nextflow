@@ -306,6 +306,7 @@ class HyperShellTaskHandlerTest extends Specification {
         done
         handler.task.error.message.contains('before Nextflow\'s wrapper began on node3')
         handler.task.error.message.contains('bash: command not found')
+        handler.task.exitStatus == 127   // kept for errorStrategy
     }
 
     def 'a status check never throws'() {

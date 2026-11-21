@@ -77,8 +77,9 @@ class ManagedClusterTest extends Specification {
 
         then:
         script.startsWith('#!/bin/sh\n')
-        script.contains("'gpu') exec srun -p gpu --gpus 1 \"\$@\" ;;")
-        script.contains('*) exec srun -p "${HYPERSHELL_ZONE:-}" -n1 "$@" ;;')
+        script.contains("'gpu') srun -p gpu --gpus 1 \"\$@\" ;;")
+        script.contains('*) srun -p "${HYPERSHELL_ZONE:-}" -n1 "$@" ;;')
+        script.contains('nf-hypershell: launcher exited zone=${zone:-default} status=$status')
     }
 
     def 'the launch script refuses a zone with no launcher'() {
@@ -87,7 +88,7 @@ class ManagedClusterTest extends Specification {
 
         then:
         script.contains('*) echo "nf-hypershell: no launcher for zone')
-        script.contains('exit 64')
+        script.contains('(exit 64)')
     }
 
     def 'the launch script runs the client it is given'() {
@@ -199,24 +200,30 @@ class ManagedClusterTest extends Specification {
         pidsOf(marker).each { new ProcessBuilder('kill', '-9', it.toString()).start().waitFor() }
     }
 
-    def 'launch failures are read from the log once each'() {
+    def 'the launch script reports each launch\'s end, which is read once'() {
         given:
         Path site = Files.createTempDirectory('nfhs')
-        def cluster = new ManagedCluster(site, Paths.get('/bin/hs'), new HyperShellConfig(launcher: 'srun'))
-        def log = site.resolve('cluster.log')
-        log.text = 'INFO Autoscale adding client (1, zone: default)\n' +
-                   'WARNING [hypershell.cluster.launch] Autoscale client (1) exited with status 1\n' +
-                   'WARNING [hypershell.cluster.launch] Autoscale client (2) exited with status 0\n'
+        def config = new HyperShellConfig(launcher: 'env', zones: [gpu: [launcher: 'false']])
+        def cluster = new ManagedCluster(site, Paths.get('/bin/hs'), config)
+        cluster.prepare()
+        def launch = { String zone ->
+            def builder = new ProcessBuilder('/bin/sh', site.resolve('launch.sh').toString(), 'true')
+            builder.environment().put('HYPERSHELL_ZONE', zone)
+            builder.redirectErrorStream(true)
+            builder.redirectOutput(ProcessBuilder.Redirect.appendTo(site.resolve('cluster.log').toFile()))
+            def process = builder.start()
+            process.waitFor()
+            return process.exitValue()
+        }
 
         expect:
-        cluster.newLaunchFailures().size() == 1
-        cluster.newLaunchFailures().isEmpty()
-
-        when:
-        log << 'WARNING [hypershell.cluster.launch] Autoscale client (3) exited with status -15\n'
-
-        then:
-        cluster.newLaunchFailures().size() == 1
+        launch('cpu') == 0
+        launch('gpu') == 1
+        def exits = cluster.newLaunchExits()
+        exits*.zone == ['cpu', 'gpu']
+        exits*.status == [0, 1]
+        exits.every { it.seconds < 5 }
+        cluster.newLaunchExits().isEmpty()
     }
 
     def 'a site that already holds a database is refused'() {
