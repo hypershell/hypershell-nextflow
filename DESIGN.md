@@ -321,7 +321,10 @@ too. Items 6 to 9 are defects found while building the plugin (against 2.9.0a8).
    as a supported API (or `hs serve-api` speaking JSON lines). The bridge is a prototype of it.
 5. **GPUs as a resource.** Count and bind devices per task, as cores and memory are.
 6. **SIGUSR1 does not drain an autoscaling cluster.** It stops a local cluster in seconds; an
-   autoscaling one was still running 90 s later, with its launched client.
+   autoscaling one was still running 90 s later, with its launched client. So the plugin ends a
+   cluster with TERM. A client still connected at the end of a run is then killed, after its
+   tasks are done. Slurm records the client's job as `FAILED 0:9` (Gautschi, job 19045051), and
+   the database never gets its disconnect time. A drain would end both cleanly.
 7. **`Task.cancel_all` writes unconditionally**, so a result that lands between a caller's read and
    the cancel is overwritten with `-1`. The bridge uses a conditional update instead.
 8. **A failed client launch is only logged.** On develop, `autoscale.failed_launches` stops the
@@ -370,6 +373,7 @@ On Gautschi, the cpu partition, Lustre scratch, Nextflow from the site's modules
 | 19034701 | bench, 3 nodes via `srun`, static scaling; 1000 × 1 s tasks plus 6 × 32-core 20 s tasks; database on Lustre scratch | HyperShell 50.2 s (scheduling 38 tasks/s); local executor on one node 42.7 s; SMALL split 374/316/316 across the nodes; all six WIDE tasks on the first node; nothing left running |
 | 19044491 | the same bench, and 3000 empty tasks, with the database in `~/.hypershell/lib/nextflow` (home, NFS); validation | bench 26.1 s (scheduling 77 tasks/s), WIDE spread 4/2; 3000 empty tasks 49.2 s (71/s); validation passes; nothing left running |
 | 19044718 | elastic: Nextflow in a 4-core head job, clients as their own `srun` jobs (dynamic, at most 2, 90 s idle timeout); 600 × 20 s tasks, then one 200 s task | client 1 started at once; client 2 was added 80 s later and took 211 of the burst; it left on its idle timeout while client 1 ran the long task; both client jobs ended `COMPLETED`, none left queued; 454 s |
+| 19044991 | elastic from a head job with a plain `srun` launcher (the `launch.sh` rule of decision 10); validation | the client ran as a job of its own (19045051) and took all 23 tasks; the head job had no extra steps; validation passes; nothing left running |
 
 The bench is a stress test, not a pipeline: a thousand one-second tasks, each doing nothing.
 Real pipelines run fewer, longer tasks, so a per-task overhead of milliseconds disappears into
