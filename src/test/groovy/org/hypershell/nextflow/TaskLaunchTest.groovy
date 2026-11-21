@@ -62,7 +62,8 @@ class TaskLaunchTest extends Specification {
         header.contains("[ -e '/work/ab/.command.kill' ]")
         header.contains('kill -TERM $$')
         header.contains('sleep 10;')
-        header.contains('</dev/null >/dev/null 2>&1 &')
+        header.contains('</dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &')
+        header.contains('if [ "${1:-nxf_main}" = nxf_main ]; then')
     }
 
     def 'a zero kill poll leaves the watcher out'() {
@@ -116,6 +117,29 @@ class TaskLaunchTest extends Specification {
         then:
         output.trim() == 'done'
         System.currentTimeMillis() - started < 900
+    }
+
+    @Timeout(30)
+    def 'a traced wrapper is not held open by the watcher'() {
+        given: 'a wrapper shaped like Nextflow\'s with tracing on: it runs itself again as nxf_trace inside a tee pipeline'
+        Path dir = Files.createTempDirectory('nfhs')
+        def script = dir.resolve('.command.run')
+        script.text = '#!/bin/bash\n' + TaskLaunch.header(dir, Duration.of('10s')) +
+                'NXF_ENTRY=${1:-nxf_main}\n' +
+                'if [ "$NXF_ENTRY" = nxf_trace ]; then echo traced; exit 0; fi\n' +
+                '(set -o pipefail; (bash "$0" nxf_trace | tee out) 3>&1 1>&2 2>&3 | tee err) 3>&1 1>&2 2>&3 &\n' +
+                'wait $!\n'
+
+        when:
+        def started = System.currentTimeMillis()
+        def process = new ProcessBuilder('bash', script.toString()).directory(dir.toFile()).start()
+        process.waitFor()
+        def elapsed = System.currentTimeMillis() - started
+
+        then: 'it ends at once, not after the 10 s poll'
+        process.exitValue() == 0
+        dir.resolve('out').text.trim() == 'traced'
+        elapsed < 3000
     }
 
     def 'tag values are one bounded line'() {

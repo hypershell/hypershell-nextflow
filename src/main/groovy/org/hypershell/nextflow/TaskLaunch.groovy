@@ -41,8 +41,13 @@ class TaskLaunch {
     /**
      * The wrapper's header: where to run, and (unless `killPoll` is zero) a watcher that turns
      * `.command.kill` into a TERM for the wrapper. `$$` is the wrapper's own pid in a subshell too.
-     * The watcher holds no descriptor of the wrapper's, so nothing waits on it, and it ends within
-     * one interval of the wrapper.
+     *
+     * The watcher starts only for the wrapper's main entry: with tracing on, Nextflow runs
+     * `.command.run` again as `nxf_trace`, inside the pipeline that tees the task's output, and a
+     * second watcher there would be redundant. It also holds none of the wrapper's descriptors (0 to
+     * 9 are closed or sent to /dev/null): a watcher that inherited the pipeline's fd 3 kept `tee`
+     * waiting for its end of the pipe, and every traced task ran one `killPoll` longer. It ends
+     * within one interval of the wrapper.
      */
     static String header(Path workDir, Duration killPoll) {
         final result = new StringBuilder()
@@ -51,8 +56,10 @@ class TaskLaunch {
             final seconds = Math.max(1L, (long) Math.ceil(killPoll.toMillis() / 1000.0d))
             final kill = quote(workDir.resolve(KILL_FILE).toString())
             result << "# nf-hypershell: stop this task when Nextflow writes ${KILL_FILE}\n"
-            result << "( while kill -0 \$\$ 2>/dev/null; do if [ -e ${kill} ]; then kill -TERM \$\$; break; fi; " +
-                      "sleep ${seconds}; done ) </dev/null >/dev/null 2>&1 &\n"
+            result << "if [ \"\${1:-nxf_main}\" = nxf_main ]; then\n"
+            result << "    ( while kill -0 \$\$ 2>/dev/null; do if [ -e ${kill} ]; then kill -TERM \$\$; break; fi; " +
+                      "sleep ${seconds}; done ) </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- &\n"
+            result << "fi\n"
         }
         return result.toString()
     }

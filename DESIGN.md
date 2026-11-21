@@ -153,7 +153,10 @@ client is running (`hs update --cancel` marks the row; the process runs on). So 
 things: it cancels the row (enough if no client has it yet), and it writes `.command.kill` into the
 work directory. A watcher in the wrapper's header, `( while kill -0 $$; do [ -e .command.kill ] &&
 kill -TERM $$; sleep 10; done ) &`, turns that into a TERM to the wrapper within `killPoll`
-(default 10 s). It costs one `stat` per running task per interval, on the compute node. Kills are
+(default 10 s). It starts only for the wrapper's main entry and holds none of its descriptors: with
+tracing on, Nextflow runs `.command.run` again as `nxf_trace` inside the pipeline that tees the
+task's output, and a watcher started there inherited that pipeline's fd 3 and kept `tee` waiting,
+so every traced task ran 10 s long (found in a local run, fixed before the cluster runs). It costs one `stat` per running task per interval, on the compute node. Kills are
 queued and flushed in one `cancel` per batch; on abort the whole run is cancelled in one request.
 `killPoll = 0` turns the watcher off.
 
