@@ -212,7 +212,7 @@ hypershell {
 ```
 
 `executor.$hypershell` takes Nextflow's standard executor options (`queueSize`, default 1000;
-`pollInterval`, default 2 s; `submitRateLimit`; `exitReadTimeout`). Everything HyperShell-specific
+`pollInterval`, default 1 s; `submitRateLimit`; `exitReadTimeout`). Everything HyperShell-specific
 is in the `hypershell` scope, declared with `@ScopeName` so Nextflow validates it. The full list is
 in the README.
 

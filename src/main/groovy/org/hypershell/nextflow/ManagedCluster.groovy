@@ -97,21 +97,29 @@ class ManagedCluster {
     }
 
     /**
-     * Drain, then terminate. SIGUSR1 asks HyperShell to stop scheduling and tell its clients to
-     * leave; whatever is still running after `stopTimeout` is terminated with its whole process
-     * tree, which takes launcher children such as `srun`, and with them the allocations, along.
+     * Stop the cluster. With work still in flight, drain first: SIGUSR1 asks HyperShell to stop
+     * scheduling and tell its clients to leave, and whatever is still running after `stopTimeout`
+     * is terminated. With nothing in flight there is nothing to drain (every result is already in
+     * the database), so it is terminated at once, saving the seconds a drain takes. Termination
+     * takes the whole process tree, so launcher children such as `srun`, and with them their
+     * allocations, go too.
      */
-    void stop() {
+    void stop(boolean drain = true) {
         stopping = true
         if( process == null || !process.isAlive() )
             return
-        final timeout = config.stopTimeout.toMillis()
-        signal(process.pid(), 'USR1')
-        if( process.waitFor(timeout, TimeUnit.MILLISECONDS) ) {
-            log.debug "[HYPERSHELL] Cluster stopped (exit ${process.exitValue()})"
-            return
+        if( drain ) {
+            signal(process.pid(), 'USR1')
+            if( process.waitFor(config.stopTimeout.toMillis(), TimeUnit.MILLISECONDS) ) {
+                log.debug "[HYPERSHELL] Cluster stopped (exit ${process.exitValue()})"
+                return
+            }
+            log.warn "[HYPERSHELL] The cluster did not stop within ${config.stopTimeout}; terminating it and its clients"
         }
-        log.warn "[HYPERSHELL] The cluster did not stop within ${config.stopTimeout}; terminating it and its clients"
+        terminate()
+    }
+
+    private void terminate() {
         final tree = process.toHandle().descendants().toList()
         tree.each { it.destroy() }
         process.destroy()
@@ -125,7 +133,9 @@ class ManagedCluster {
     List<String> command(int port) {
         final result = [hs.toString(), 'cluster', '--forever', '--max-retries', '0',
                         '--poll', seconds(config.serverPoll.toMillis()),
-                        '--num-threads', config.clientThreads.toString(), '--port', port.toString()]
+                        '--num-threads', config.clientThreads.toString(), '--port', port.toString(),
+                        '--bundlesize', config.bundleSize.toString(),
+                        '--bundlewait', seconds(config.bundleWait.toMillis())]
         if( config.clientCores != null )
             result.addAll(['--client-cores', config.clientCores.toString()])
         if( config.clientMemory != null )

@@ -354,7 +354,7 @@ class HyperShellService {
             }
         }
         try {
-            cluster?.stop()
+            cluster?.stop(!inflight.isEmpty())
         }
         finally {
             bridge?.close()

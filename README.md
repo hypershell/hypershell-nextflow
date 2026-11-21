@@ -130,9 +130,11 @@ All in the `hypershell` scope. Durations take Nextflow units (`'30s'`, `'5m'`).
 | `stopTimeout` | `30s` | How long the cluster may take to drain before it is terminated |
 | `serverPoll` | `1s` | How often an idle server looks for new tasks |
 | `submitBatchSize` | 500 | Most tasks per submission request |
+| `bundleSize` | 1 | Tasks the server stages, and a client returns results for, at a time |
+| `bundleWait` | `5s` | The longest a client holds finished results before returning them |
 
 Nextflow's own executor options apply as usual under `executor.$hypershell`: `queueSize`
-(default 1000), `pollInterval` (default 2 s), `submitRateLimit`, `exitReadTimeout` (default 270 s).
+(default 1000), `pollInterval` (default 1 s), `submitRateLimit`, `exitReadTimeout` (default 270 s).
 
 ### How directives map
 

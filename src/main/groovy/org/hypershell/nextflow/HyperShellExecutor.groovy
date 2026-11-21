@@ -33,7 +33,7 @@ import org.pf4j.ExtensionPoint
 class HyperShellExecutor extends Executor implements ExtensionPoint {
 
     static final int DEFAULT_QUEUE_SIZE = 1000
-    static final Duration DEFAULT_POLL_INTERVAL = Duration.of('2 sec')
+    static final Duration DEFAULT_POLL_INTERVAL = Duration.of('1 sec')
 
     private HyperShellConfig hyperShellConfig
     private HyperShellService service

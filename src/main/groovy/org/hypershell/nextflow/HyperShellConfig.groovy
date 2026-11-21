@@ -190,6 +190,18 @@ class HyperShellConfig implements ConfigScope {
     ''')
     final Integer submitBatchSize
 
+    @ConfigOption
+    @Description('''
+        Managed mode: tasks the server stages, and a client returns results for, at a time (default: 1).
+    ''')
+    final Integer bundleSize
+
+    @ConfigOption
+    @Description('''
+        Managed mode: the longest a client holds finished results before returning them (default: `5s`).
+    ''')
+    final Duration bundleWait
+
     /* required by config scope -- do not remove */
     HyperShellConfig() {}
 
@@ -221,6 +233,8 @@ class HyperShellConfig implements ConfigScope {
         stopTimeout = duration(opts.stopTimeout, '30s')
         serverPoll = duration(opts.serverPoll, '1s')
         submitBatchSize = given(opts.submitBatchSize, 500) as Integer
+        bundleSize = given(opts.bundleSize, 1) as Integer
+        bundleWait = duration(opts.bundleWait, '5s')
         validate()
     }
 
@@ -255,6 +269,8 @@ class HyperShellConfig implements ConfigScope {
             fail("hypershell.port must be a TCP port number, not ${port}")
         if( submitBatchSize < 1 )
             fail("hypershell.submitBatchSize must be at least 1, not ${submitBatchSize}")
+        if( bundleSize < 1 )
+            fail("hypershell.bundleSize must be at least 1, not ${bundleSize}")
         if( scalingPeriod.toMillis() <= 0 )
             fail('hypershell.scalingPeriod must be greater than zero')
         if( zones && launcher == null && zones.values().any { it.launcher == null } )
