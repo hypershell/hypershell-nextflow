@@ -38,7 +38,7 @@ class Commands {
                 return candidate
         }
         throw new AbortOperationException("Cannot find the HyperShell command '${command}' on the PATH. Install " +
-                "HyperShell 2.9 or later (e.g. `uv tool install --prerelease allow hypershell`) or set " +
+                "HyperShell 2.9.0a8 or later (e.g. `uv tool install --prerelease allow 'hypershell>=2.9.0a8'`) or set " +
                 "hypershell.command to its full path")
     }
 

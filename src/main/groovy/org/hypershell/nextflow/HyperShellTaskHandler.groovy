@@ -121,12 +121,19 @@ class HyperShellTaskHandler extends TaskHandler {
         try {
             if( !isSubmitted() || hsId == null )
                 return false
-            final row = executor.service.row(hsId)
+            final service = executor.service
+            final row = service.row(hsId)
             if( row != null )
                 lastRow = row
-            final started = row != null
-                    ? (row.completed == true || (row.client_id != null && Files.exists(startFile)))
-                    : (!executor.service.isAvailable() && fallbackDue() && Files.exists(startFile))
+            final boolean started
+            if( !service.isAvailable() )
+                // Rows may be stale while the bridge is down: the work directory decides.
+                started = fallbackDue() && (Files.exists(startFile) || Files.exists(exitFile))
+            else if( row == null )
+                // A row that vanished before the task started is settled by the completion check.
+                started = service.isMissing(hsId)
+            else
+                started = row.completed == true || (row.client_id != null && Files.exists(startFile))
             if( started ) {
                 status = TaskStatus.RUNNING
                 return true
@@ -160,6 +167,16 @@ class HyperShellTaskHandler extends TaskHandler {
             lastRow = row
         final now = System.currentTimeMillis()
 
+        // While the bridge is down every row is stale, so the work directory alone can say a task ended.
+        if( !service.isAvailable() ) {
+            if( fallbackDue() ) {
+                final exit = readExitFile()
+                if( exit != null )
+                    return complete(exit)
+            }
+            return false
+        }
+
         if( row == null ) {
             if( service.isMissing(hsId) ) {
                 missingSince = missingSince ?: now
@@ -169,12 +186,6 @@ class HyperShellTaskHandler extends TaskHandler {
                         return complete(exit)
                     return fail("The HyperShell row of this task (${hsId}) disappeared from the database")
                 }
-            }
-            // The bridge is down or the row isn't known yet: the work directory still tells the end.
-            if( !service.isAvailable() && fallbackDue() ) {
-                final exit = readExitFile()
-                if( exit != null )
-                    return complete(exit)
             }
             return false
         }
@@ -197,11 +208,17 @@ class HyperShellTaskHandler extends TaskHandler {
 
         // Complete in HyperShell, but `.exitcode` is not visible yet: give the shared filesystem
         // time to catch up, listing the directory to refresh attribute caches, as grid executors do.
+        // A command that failed before Nextflow's wrapper even began (no `.command.begin`: the work
+        // directory was not there, `bash` was missing) will never write it, so it gets a short grace.
         completedSince = completedSince ?: now
         refreshDirectory()
-        final grace = ExitStatus.isSignal(hsExit) ? Math.min(30_000L, exitReadTimeoutMillis) : exitReadTimeoutMillis
+        final neverBegan = hsExit != null && hsExit > 0 && !Files.exists(startFile)
+        final grace = ExitStatus.isSignal(hsExit) || neverBegan ? Math.min(30_000L, exitReadTimeoutMillis) : exitReadTimeoutMillis
         if( now - completedSince <= grace )
             return false
+        if( neverBegan )
+            return fail("The task's command exited with status ${hsExit} before Nextflow's wrapper began on " +
+                        "${row.client_host ?: 'its HyperShell client'}: ${launchLog()}")
         if( hsExit == ExitStatus.CANCELLED )
             return fail(ExitStatus.explain(hsExit, request()))
         if( ExitStatus.isSignal(hsExit) )
@@ -246,6 +263,17 @@ class HyperShellTaskHandler extends TaskHandler {
         catch( IOException e ) {
             log.debug "[HYPERSHELL] Cannot read ${exitFile}: ${e.message}"
             return null
+        }
+    }
+
+    /** The first lines of `.command.log`, where the launch command's own error lands. */
+    private String launchLog() {
+        try {
+            final lines = Files.readAllLines(task.workDir.resolve(TaskRun.CMD_LOG)).findAll { String it -> it.trim() }
+            return lines ? lines.take(5).join(' | ') : "${TaskRun.CMD_LOG} is empty"
+        }
+        catch( IOException e ) {
+            return "the work directory or its ${TaskRun.CMD_LOG} cannot be read (${e.message})"
         }
     }
 

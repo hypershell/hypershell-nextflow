@@ -16,6 +16,7 @@ import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
 import nextflow.Session
 import nextflow.exception.AbortOperationException
+import nextflow.exception.ProcessException
 
 /**
  * Everything one run shares: the bridge, the managed cluster, the submission queue and the
@@ -34,6 +35,9 @@ class HyperShellService {
 
     static final String BRIDGE = 'bridge.py'
 
+    /** Failed client launches, with no client ever connected, before the run is stopped. */
+    static final int MAX_LAUNCH_FAILURES = 3
+
     final HyperShellConfig config
     final Session session
     final Path runDir
@@ -48,7 +52,8 @@ class HyperShellService {
 
     private Bridge bridge
     private ManagedCluster cluster
-    private Thread worker
+    private volatile Thread worker
+    private final Object workerLock = new Object()
     private volatile boolean started
     private volatile boolean terminated
     private volatile Throwable startError
@@ -56,6 +61,9 @@ class HyperShellService {
     private volatile boolean available = true
     private volatile long lastWarning
     private volatile boolean clusterFailureReported
+    private volatile boolean bridgeFailureReported
+    private volatile int launchFailures
+    private volatile long lastLaunchCheck
 
     HyperShellService(HyperShellConfig config, Session session, Path runDir, String runId, long refreshMillis) {
         this.config = config
@@ -90,12 +98,18 @@ class HyperShellService {
         ensureWorker()
     }
 
-    private synchronized void ensureWorker() {
+    private void ensureWorker() {
         if( worker != null || terminated )
             return
-        worker = new Thread({ work() } as Runnable, 'nf-hypershell-submitter')
-        worker.daemon = true
-        worker.start()
+        // Its own lock: `refreshIfDue` holds the service's across a status request, and Nextflow's
+        // submitter thread must never wait on that to queue a task.
+        synchronized( workerLock ) {
+            if( worker != null || terminated )
+                return
+            worker = new Thread({ work() } as Runnable, 'nf-hypershell-submitter')
+            worker.daemon = true
+            worker.start()
+        }
     }
 
     private void work() {
@@ -111,10 +125,23 @@ class HyperShellService {
                 Thread.sleep(100)
                 final List<HyperShellTaskHandler> batch = [first]
                 submissions.drainTo(batch, config.submitBatchSize - 1)
-                if( !started && !startRuntime(batch) )
-                    continue
-                flushCancellations()
-                submitBatch(batch)
+                try {
+                    if( !started && !startRuntime(batch) )
+                        continue
+                    flushCancellations()
+                    submitBatch(batch)
+                }
+                catch( InterruptedException e ) {
+                    // Shutting down with a batch in hand: every handler handed over gets an answer.
+                    failAll(batch, new ProcessException('The run ended before the task could be submitted to HyperShell'))
+                    throw e
+                }
+                catch( Throwable t ) {
+                    // Whatever went wrong, no handler handed over may be left without an answer:
+                    // one stuck in NEW holds Nextflow's monitor open forever.
+                    log.error "[HYPERSHELL] Unexpected error submitting ${batch.size()} task(s): ${t.message}", t
+                    failAll(batch, t)
+                }
             }
             catch( InterruptedException ignored ) {
                 Thread.currentThread().interrupt()
@@ -126,20 +153,31 @@ class HyperShellService {
         }
     }
 
+    /**
+     * Send one batch. Every handler in it gets exactly one answer, `onSubmitted` or
+     * `onSubmitFailed`: Nextflow already counts it as running, and only an answer lets it finish.
+     * A task is submitted even when the session no longer starts new tasks (`errorStrategy
+     * 'finish'`): it was handed over before that, and Nextflow waits for it. Only an aborted run
+     * fails the batch instead. The request carries a batch token, so a retry after a lost
+     * response returns the rows the first attempt wrote rather than writing them again.
+     */
     private void submitBatch(List<HyperShellTaskHandler> batch) {
+        final killed = batch.findAll { HyperShellTaskHandler handler -> handler.isKillRequested() }
+        failAll(killed, new ProcessException('The task was stopped before it was submitted to HyperShell'))
         final live = batch.findAll { HyperShellTaskHandler handler -> !handler.isKillRequested() }
         if( !live )
             return
-        if( !session.canSubmitTasks() ) {
-            log.debug "[HYPERSHELL] Session is terminating; ${live.size()} task(s) not submitted"
+        if( session.isAborted() ) {
+            failAll(live, new ProcessException('The run was aborted before the task was submitted to HyperShell'))
             return
         }
         final records = live.collect { HyperShellTaskHandler handler -> handler.request() }
+        final token = UUID.randomUUID().toString()
         Throwable failure = null
         long delay = 1000
         for( int attempt = 1; attempt <= 6; attempt++ ) {
             try {
-                final result = bridge.call('submit', [tasks: records], 120_000)
+                final result = bridge.call('submit', [tasks: records, batch: token], 120_000)
                 final ids = result.ids as List<String>
                 if( ids == null || ids.size() != live.size() )
                     throw new BridgeException('internal', "the bridge returned ${ids?.size()} ids for ${live.size()} tasks")
@@ -160,7 +198,14 @@ class HyperShellService {
             }
         }
         log.error "[HYPERSHELL] Cannot submit ${live.size()} task(s): ${failure.message}"
-        live.each { HyperShellTaskHandler handler -> handler.onSubmitFailed(failure) }
+        failAll(live, failure)
+    }
+
+    private static void failAll(List<HyperShellTaskHandler> handlers, Throwable cause) {
+        for( HyperShellTaskHandler handler : handlers ) {
+            if( handler.hyperShellId == null )
+                handler.onSubmitFailed(cause)
+        }
     }
 
     private void flushCancellations() {
@@ -289,8 +334,10 @@ class HyperShellService {
             try {
                 final result = bridge.call('status', [ids: ids])
                 (result.tasks as Map<String, Map>)?.each { String key, Map value -> rows.put(key, value) }
+                final gone = (result.missing ?: []) as List<String>
                 missing.clear()
-                missing.addAll((result.missing ?: []) as List<String>)
+                missing.addAll(gone)
+                gone.each { String id -> rows.remove(id) }  // a row seen before is no proof it still exists
                 final retries = (result.retries_cancelled ?: 0) as int
                 if( retries > 0 )
                     log.warn "[HYPERSHELL] Cancelled ${retries} automatic HyperShell retr${retries == 1 ? 'y' : 'ies'} of " +
@@ -301,6 +348,14 @@ class HyperShellService {
             }
             catch( BridgeException e ) {
                 available = false
+                if( !e.isTransient() && !bridgeFailureReported ) {
+                    // HyperShell itself can no longer be used (a restart found the wrong version or a
+                    // broken configuration): nothing in flight can be followed, so stop the run.
+                    bridgeFailureReported = true
+                    log.error "[HYPERSHELL] Cannot follow this run's tasks any more: ${e.message}"
+                    abort(new AbortOperationException("HyperShell cannot be used: ${e.message}".toString()))
+                    return
+                }
                 if( System.currentTimeMillis() - lastWarning > 60_000 ) {
                     lastWarning = System.currentTimeMillis()
                     log.warn "[HYPERSHELL] Cannot read task status (${e.message}); tasks keep running and are " +
@@ -311,12 +366,47 @@ class HyperShellService {
     }
 
     private void checkCluster() {
-        final failure = cluster?.failure()
-        if( failure == null || clusterFailureReported || terminated )
+        if( cluster == null || clusterFailureReported || terminated )
+            return
+        final failure = cluster.failure() ?: launchFailure()
+        if( failure == null )
             return
         clusterFailureReported = true
         log.error "[HYPERSHELL] ${failure}"
         abort(new AbortOperationException(failure))
+    }
+
+    /**
+     * Clients that keep failing to start, with none ever registered, mean the launcher is wrong (an
+     * account, a partition, a missing `hs` on the nodes): tasks would wait forever. HyperShell
+     * 2.9.0a8 only logs each failed launch and tries again, so the cluster's log is read here.
+     * A client still waiting in a batch queue is not a failure; only launches that exit are.
+     */
+    private String launchFailure() {
+        final now = System.currentTimeMillis()
+        if( now - lastLaunchCheck < 5_000 )
+            return null
+        lastLaunchCheck = now
+        final List<String> lines = cluster.newLaunchFailures()
+        if( !lines )
+            return null
+        launchFailures += lines.size()
+        lines.each { String line -> log.warn "[HYPERSHELL] A client launch failed: ${line.trim()} -- see ${cluster.logFile}" }
+        if( launchFailures < MAX_LAUNCH_FAILURES )
+            return null
+        final Map clients
+        try {
+            clients = bridge.call('clients', [:])
+        }
+        catch( BridgeException e ) {
+            return null
+        }
+        if( ((clients.registered ?: 0) as int) > 0 )
+            return null
+        return "${launchFailures} client launches failed and no client ever connected, so no task can run. " +
+               "Check hypershell.launcher (and hypershell.zones): it must start the client it is given and stay " +
+               "in the foreground for the client's life. Last lines of ${cluster.logFile}:\n" +
+               ManagedCluster.tail(cluster.logFile, 15)
     }
 
     private void abort(Throwable error) {

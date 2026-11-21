@@ -33,8 +33,41 @@ class ManagedCluster {
     final Path hs
     final HyperShellConfig config
 
+    /**
+     * Runs the cluster in a process group of its own and ends that group when its standard input
+     * closes (TERM, then KILL after five seconds): when the plugin stops the cluster, and equally when the JVM dies without stopping it
+     * (SIGKILL, an out-of-memory kill, Nextflow's third Ctrl-C). So a run's cluster, its launcher
+     * children (`srun`, and with them their allocations) and its local tasks never outlive Nextflow.
+     * It ignores SIGINT, as the cluster's group never sees it: a Ctrl-C reaches Nextflow, which then
+     * stops the cluster in order. The handler is a no-op rather than an ignore, so children (and
+     * the tasks they run) keep the default disposition and HyperShell's walltime SIGINT works.
+     */
+    static final String WATCHDOG = '''\
+        trap ':' INT
+        exec 3<&0
+        set -m
+        "$@" </dev/null 3<&- &
+        child=$!
+        (
+            while read -r _ <&3; do :; done
+            kill -TERM -- -$child 2>/dev/null
+            for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- -$child 2>/dev/null || exit 0; sleep 0.5; done
+            kill -KILL -- -$child 2>/dev/null
+        ) &
+        # A trapped signal ends `wait` early (status 128+N), so wait again until the child is gone.
+        while :; do
+            wait $child
+            status=$?
+            kill -0 $child 2>/dev/null || exit $status
+        done
+        '''.stripIndent()
+
+    private static final java.util.regex.Pattern LAUNCH_FAILED = ~/Autoscale client \(\d+\) exited with status (-?\d+)/
+
     private Process process
+    private Writer watchdogInput
     private volatile boolean stopping
+    private long logOffset
 
     ManagedCluster(Path site, Path hs, HyperShellConfig config) {
         this.site = site
@@ -63,6 +96,10 @@ class ManagedCluster {
 
     /** Write the run's configuration and launcher. Called before the bridge or the cluster starts. */
     void prepare() {
+        if( Files.exists(site.resolve(DATABASE)) )
+            throw new nextflow.exception.AbortOperationException("The HyperShell site ${site} already holds a database " +
+                    "(${DATABASE}) from an earlier run; a new cluster would re-run that run's unfinished tasks. " +
+                    'Remove it, or set hypershell.site to a new directory')
         Files.createDirectories(site)
         if( !config.configFile )
             write(site.resolve(CONFIG), renderConfig(site), false)
@@ -74,14 +111,16 @@ class ManagedCluster {
         final command = command(port)
         log.info "[HYPERSHELL] Starting a HyperShell cluster for this run in ${site}"
         log.debug "[HYPERSHELL] Cluster command: ${command.join(' ')}"
-        final builder = new ProcessBuilder(command)
+        final wrapped = ['/bin/bash', '-c', WATCHDOG, 'nf-hypershell-cluster'] + command
+        final builder = new ProcessBuilder(wrapped)
         builder.directory(site.toFile())
         builder.environment().clear()
         builder.environment().putAll(environment())
-        builder.redirectInput(ProcessBuilder.Redirect.from(new File('/dev/null')))
+        builder.redirectInput(ProcessBuilder.Redirect.PIPE)
         builder.redirectErrorStream(true)
         builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()))
         process = builder.start()
+        watchdogInput = new OutputStreamWriter(process.outputStream)
     }
 
     boolean isAlive() {
@@ -97,36 +136,61 @@ class ManagedCluster {
     }
 
     /**
-     * Stop the cluster. With work still in flight, drain first: SIGUSR1 asks HyperShell to stop
-     * scheduling and tell its clients to leave, and whatever is still running after `stopTimeout`
-     * is terminated. With nothing in flight there is nothing to drain (every result is already in
-     * the database), so it is terminated at once, saving the seconds a drain takes. Termination
-     * takes the whole process tree, so launcher children such as `srun`, and with them their
-     * allocations, go too.
+     * Stop the cluster. With tasks still in flight (an abort), first give their wrappers one kill
+     * interval to see `.command.kill` and stop themselves cleanly, writing `.exitcode`. Then close
+     * the watchdog's input, which terminates the cluster's whole process group (and kills what is
+     * left five seconds later). There is no drain: HyperShell 2.9.0a8's autoscaling cluster does not
+     * finish one on SIGUSR1, and by now Nextflow has nothing left for it to do.
      */
-    void stop(boolean drain = true) {
+    void stop(boolean inFlight = false) {
         stopping = true
         if( process == null || !process.isAlive() )
             return
-        if( drain ) {
-            signal(process.pid(), 'USR1')
-            if( process.waitFor(config.stopTimeout.toMillis(), TimeUnit.MILLISECONDS) ) {
-                log.debug "[HYPERSHELL] Cluster stopped (exit ${process.exitValue()})"
-                return
-            }
-            log.warn "[HYPERSHELL] The cluster did not stop within ${config.stopTimeout}; terminating it and its clients"
+        if( inFlight && config.killPoll.toMillis() > 0 ) {
+            final grace = Math.min(config.killPoll.toMillis() + 2_000L, config.stopTimeout.toMillis())
+            log.debug "[HYPERSHELL] Giving running tasks ${grace} ms to stop before the cluster is terminated"
+            sleep(grace)
         }
         terminate()
     }
 
     private void terminate() {
         final tree = process.toHandle().descendants().toList()
-        tree.each { it.destroy() }
-        process.destroy()
-        if( !process.waitFor(10, TimeUnit.SECONDS) ) {
-            tree.each { it.destroyForcibly() }
-            process.destroyForcibly()
+        try {
+            watchdogInput?.close()
         }
+        catch( IOException ignored ) { }
+        if( process.waitFor(Math.max(10_000L, config.stopTimeout.toMillis()), TimeUnit.MILLISECONDS) ) {
+            log.debug "[HYPERSHELL] Cluster stopped (exit ${process.exitValue()})"
+            return
+        }
+        log.warn "[HYPERSHELL] The cluster did not stop; killing it and its clients"
+        tree.each { it.destroyForcibly() }
+        process.destroyForcibly()
+    }
+
+    /** Lines the cluster logged since the last call about client launches that exited non-zero. */
+    List<String> newLaunchFailures() {
+        final List<String> result = []
+        try {
+            final file = logFile.toFile()
+            if( !file.exists() || file.length() <= logOffset )
+                return result
+            new RandomAccessFile(file, 'r').withCloseable { RandomAccessFile reader ->
+                reader.seek(logOffset)
+                String line
+                while( (line = reader.readLine()) != null ) {
+                    final match = LAUNCH_FAILED.matcher(line)
+                    if( match.find() && match.group(1) != '0' )
+                        result << line
+                }
+                logOffset = reader.filePointer
+            }
+        }
+        catch( IOException e ) {
+            log.debug "[HYPERSHELL] Cannot read ${logFile}: ${e.message}"
+        }
+        return result
     }
 
     @PackageScope
@@ -144,8 +208,6 @@ class ManagedCluster {
             result.add('--monitor')
         if( config.isRemote() ) {
             result.addAll(['--bind', config.bind ?: '0.0.0.0'])
-            if( config.advertise )
-                result.addAll(['--advertise', config.advertise])
             result.add("--launcher=/bin/sh ${shellQuote(site.resolve(LAUNCHER).toString())}".toString())
             if( config.isStatic() )
                 return result
@@ -154,8 +216,9 @@ class ManagedCluster {
                            '--factor', config.scalingFactor.toString(),
                            '--init-size', config.initClients.toString(),
                            '--min-size', config.minClients.toString(),
-                           '--max-size', config.maxClients.toString(),
-                           '--timeout', seconds(config.clientIdleTimeout.toMillis())])
+                           '--max-size', config.maxClients.toString()])
+            if( config.clientIdleTimeout.toMillis() > 0 )
+                result.addAll(['--timeout', seconds(config.clientIdleTimeout.toMillis())])
         }
         else {
             result.addAll(['--bind', config.bind ?: 'localhost'])
@@ -222,15 +285,6 @@ class ManagedCluster {
             Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(executable ? 'rwx------' : 'rw-------'))
         }
         catch( UnsupportedOperationException ignored ) { }
-    }
-
-    private static void signal(long pid, String name) {
-        try {
-            new ProcessBuilder(['kill', "-${name}".toString(), String.valueOf(pid)]).start().waitFor(5, TimeUnit.SECONDS)
-        }
-        catch( Exception e ) {
-            log.debug "[HYPERSHELL] Cannot send SIG${name} to ${pid}: ${e.message}"
-        }
     }
 
     static String tail(Path file, int count) {

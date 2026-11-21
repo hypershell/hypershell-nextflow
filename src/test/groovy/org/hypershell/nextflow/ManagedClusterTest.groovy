@@ -33,7 +33,7 @@ class ManagedClusterTest extends Specification {
     def 'a launcher: per-zone autoscaling through the run\'s launch script'() {
         given:
         def config = new HyperShellConfig(launcher: 'srun -n1', maxClients: 8, clientCores: 16, clientMemory: '1 GB',
-                monitor: true, advertise: 'head01', scaling: 'fixed', clientIdleTimeout: '90s')
+                monitor: true, scaling: 'fixed', clientIdleTimeout: '90s')
         def cluster = new ManagedCluster(Paths.get('/my site'), Paths.get('/bin/hs'), config)
 
         when:
@@ -44,7 +44,6 @@ class ManagedClusterTest extends Specification {
         command.contains("--launcher=/bin/sh '/my site/launch.sh'".toString())
         command.contains('--autoscaling=fixed')
         line.contains('--bind 0.0.0.0')
-        line.contains('--advertise head01')
         line.contains('--max-size 8')
         line.contains('--init-size 0')
         line.contains('--min-size 0')
@@ -155,6 +154,88 @@ class ManagedClusterTest extends Specification {
 
         then:
         env == [PATH: '/bin', HYPERSHELL_SITE: '/site', HYPERSHELL_CONFIG_FILE: '/site/config.toml']
+    }
+
+    private static List<Long> pidsOf(String marker) {
+        def ps = new ProcessBuilder('pgrep', '-f', marker).start()
+        def out = ps.inputStream.text
+        ps.waitFor()
+        return out.readLines().findAll { it.trim() }.collect { it.trim() as long }
+    }
+
+    @spock.lang.Timeout(60)
+    def 'the watchdog ends the whole cluster group when its input closes, and survives SIGINT'() {
+        given: 'a stand-in cluster with a child of its own, as hs cluster has srun or task children'
+        def marker = "nfhs-watchdog-${UUID.randomUUID()}"
+        def builder = new ProcessBuilder(['/bin/bash', '-c', ManagedCluster.WATCHDOG, 'nf-hypershell-cluster',
+                                          '/bin/sh', '-c', "sleep 300 # ${marker}-child & sleep 300 # ${marker}".toString()])
+        builder.redirectInput(ProcessBuilder.Redirect.PIPE)
+        def process = builder.start()
+        def input = process.outputStream
+        sleep 1000
+
+        expect:
+        pidsOf(marker).size() >= 2
+
+        when: 'Ctrl-C at the terminal'
+        new ProcessBuilder('kill', '-INT', process.pid().toString()).start().waitFor()
+        sleep 500
+
+        then:
+        process.isAlive()
+        pidsOf(marker).size() >= 2
+
+        when: 'the JVM closes the pipe (or dies)'
+        input.close()
+        def ended = process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+        sleep 1500
+
+        then:
+        ended
+        pidsOf(marker).isEmpty()
+
+        cleanup:
+        process?.destroyForcibly()
+        pidsOf(marker).each { new ProcessBuilder('kill', '-9', it.toString()).start().waitFor() }
+    }
+
+    def 'launch failures are read from the log once each'() {
+        given:
+        Path site = Files.createTempDirectory('nfhs')
+        def cluster = new ManagedCluster(site, Paths.get('/bin/hs'), new HyperShellConfig(launcher: 'srun'))
+        def log = site.resolve('cluster.log')
+        log.text = 'INFO Autoscale adding client (1, zone: default)\n' +
+                   'WARNING [hypershell.cluster.launch] Autoscale client (1) exited with status 1\n' +
+                   'WARNING [hypershell.cluster.launch] Autoscale client (2) exited with status 0\n'
+
+        expect:
+        cluster.newLaunchFailures().size() == 1
+        cluster.newLaunchFailures().isEmpty()
+
+        when:
+        log << 'WARNING [hypershell.cluster.launch] Autoscale client (3) exited with status -15\n'
+
+        then:
+        cluster.newLaunchFailures().size() == 1
+    }
+
+    def 'a site that already holds a database is refused'() {
+        given:
+        Path site = Files.createTempDirectory('nfhs')
+        Files.createFile(site.resolve('task.db'))
+
+        when:
+        new ManagedCluster(site, Paths.get('/bin/hs'), new HyperShellConfig([:])).prepare()
+
+        then:
+        def error = thrown(nextflow.exception.AbortOperationException)
+        error.message.contains('earlier run')
+    }
+
+    def 'an idle timeout of zero keeps clients for the run'() {
+        expect:
+        !new ManagedCluster(Paths.get('/s'), Paths.get('/bin/hs'), new HyperShellConfig(launcher: 'srun', clientIdleTimeout: '0s'))
+                .command(1).contains('--timeout')
     }
 
     def 'shell quoting survives quotes'() {

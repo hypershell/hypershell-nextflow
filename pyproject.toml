@@ -11,7 +11,7 @@ dependencies = []
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",
-    "hypershell>=2.9.0a6",
+    "hypershell>=2.9.0a8",
 ]
 
 [tool.uv]

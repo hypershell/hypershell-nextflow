@@ -114,7 +114,7 @@ def test_submit_returns_ids_in_order_and_writes_the_rows(bridge, empty):
 
 
 def test_submit_nothing(bridge, empty):
-    assert bridge.call('submit', tasks=[]) == {'ids': []}
+    assert bridge.call('submit', tasks=[]) == {'ids': [], 'replayed': False}
     assert count(empty) == 0
 
 
@@ -281,6 +281,89 @@ def test_cancel_by_run_past_the_chunk_size(bridge, empty):
                                   {'ids': 'abc'}])
 def test_cancel_refuses_bad_arguments(bridge, args):
     assert bridge.fail('cancel', **args)['kind'] == 'request'
+
+
+def test_cancel_never_overwrites_a_result(bridge, empty, monkeypatch):
+    """A row that completes between the read of open rows and the write keeps its result."""
+    import importlib.util
+    from conftest import BRIDGE
+    spec = importlib.util.spec_from_file_location('bridge_module', BRIDGE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    hs = empty
+    (id,) = bridge.call('submit', tasks=[task_spec()])['ids']
+    lib = module.load_hypershell()
+    real_query = lib.Session.query
+    state = {'reads': 0}
+
+    class RacingQuery:
+        """The read of open ids, after which the task's result lands."""
+
+        def __init__(self, query):
+            self.query = query
+
+        def filter(self, *args, **kwargs):
+            return RacingQuery(self.query.filter(*args, **kwargs))
+
+        def __iter__(self):
+            found = list(self.query)
+            complete(hs, id, 0)
+            return iter(found)
+
+    def racing_query(*args, **kwargs):
+        query = real_query(*args, **kwargs)
+        if args and args[0] is lib.Task.id and state['reads'] == 0:
+            state['reads'] += 1
+            return RacingQuery(query)
+        return query
+
+    monkeypatch.setattr(lib.Session, 'query', racing_query)
+    done = module.cancel_all(lib, [id])
+    monkeypatch.undo()
+    assert done == [id]  # it was open when read...
+    (row,) = rows(hs, [id])
+    assert row.exit_status == 0  # ...but the conditional update left the result alone
+
+
+# -------------------------------------------------------------------------------------------------
+# Batches, clients, signals
+
+
+def test_a_replayed_batch_returns_the_first_ids(bridge, empty):
+    tasks = [task_spec(f'echo {n}', tags={'nf_run': 'r'}) for n in range(3)]
+    first = bridge.call('submit', tasks=tasks, batch='b-1')
+    assert first['replayed'] is False
+    again = bridge.call('submit', tasks=tasks, batch='b-1')
+    assert again == {'ids': first['ids'], 'replayed': True}
+    assert count(empty) == 3
+    (row,) = rows(empty, [first['ids'][0]])
+    assert row.tag['nf_batch'] == 'b-1' and row.tag['nf_run'] == 'r'
+
+
+def test_a_batch_token_reused_for_other_tasks_is_refused(bridge, empty):
+    bridge.call('submit', tasks=[task_spec('echo a')], batch='b-2')
+    assert bridge.fail('submit', tasks=[task_spec('echo b')], batch='b-2')['kind'] == 'request'
+    assert count(empty) == 1
+
+
+@pytest.mark.parametrize('batch', ['', 5, 'x' * 121])
+def test_bad_batch_tokens_are_refused(bridge, empty, batch):
+    assert bridge.fail('submit', tasks=[task_spec()], batch=batch)['kind'] == 'request'
+
+
+def test_clients_counts_registrations(bridge, empty):
+    result = bridge.call('clients')
+    assert set(result) == {'registered', 'connected'}
+    assert result['connected'] <= result['registered']
+
+
+def test_sigint_does_not_end_the_bridge(new_bridge):
+    import signal
+    process = new_bridge()
+    assert process.call('ping') == {}
+    process.process.send_signal(signal.SIGINT)
+    time.sleep(0.5)
+    assert process.call('ping') == {}
 
 
 # -------------------------------------------------------------------------------------------------

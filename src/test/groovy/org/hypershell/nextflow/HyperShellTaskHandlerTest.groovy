@@ -55,7 +55,7 @@ class HyperShellTaskHandlerTest extends Specification {
         then:
         1 * service.enqueue(handler)
         handler.status == TaskStatus.NEW
-        handler.request().args == "cd ${dir} && exec bash .command.run > .command.log 2>&1".toString()
+        handler.request().args == TaskLaunch.command(dir)
         handler.request().cores == 2
 
         when:
@@ -82,6 +82,7 @@ class HyperShellTaskHandlerTest extends Specification {
     def 'not running until a client has the task and the wrapper has begun'() {
         given:
         def handler = submitted()
+        service.isMissing(_) >> false
         service.row('id-1') >>> [null, [client_id: null, completed: false], [client_id: 'c1', completed: false],
                                  [client_id: 'c1', completed: false]]
         service.isAvailable() >> true
@@ -101,6 +102,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'a completed row counts as started even without .command.begin'() {
         given:
+        service.isAvailable() >> true
         def handler = submitted()
         service.row('id-1') >> [completed: true, exit_status: 0]
 
@@ -110,6 +112,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'completes with the value in .exitcode'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: true, exit_status: 3, client_host: 'node7']
         dir.resolve('.exitcode').text = '3'
@@ -125,6 +128,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'not completed while the row is unfinished, even if .exitcode exists'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: false, client_id: 'c'] 
         service.isAvailable() >> true
@@ -136,6 +140,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'waits for .exitcode to appear, then fails naming it'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: true, exit_status: 0]
 
@@ -153,6 +158,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'a signal death without .exitcode becomes 128 + N'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: true, exit_status: -9]
 
@@ -169,6 +175,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'a resource error fails at once with what was asked'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: true, exit_status: -1002]
 
@@ -180,6 +187,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'a cancel we asked for ends the task as aborted'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: true, exit_status: -1]
 
@@ -195,6 +203,7 @@ class HyperShellTaskHandlerTest extends Specification {
 
     def 'a cancel from outside Nextflow is an error, after the grace'() {
         given:
+        service.isAvailable() >> true
         def handler = running()
         service.row('id-1') >> [completed: true, exit_status: -1]
 
@@ -237,6 +246,66 @@ class HyperShellTaskHandlerTest extends Specification {
         expect:
         handler.checkIfCompleted()
         handler.task.exitStatus == 0
+    }
+
+    def 'with the bridge down, a stale cached row does not hide .exitcode'() {
+        given:
+        def handler = running()
+        service.row('id-1') >> [completed: false, client_id: 'c']   // the last row before the outage
+        service.isAvailable() >> false
+        dir.resolve('.exitcode').text = '4'
+
+        expect:
+        handler.checkIfCompleted()
+        handler.task.exitStatus == 4
+    }
+
+    def 'with the bridge down, the work directory says when a task started'() {
+        given:
+        def handler = submitted()
+        service.row('id-1') >> [completed: false, client_id: null]
+        service.isAvailable() >> false
+        Files.createFile(dir.resolve('.command.begin'))
+
+        expect:
+        handler.checkIfRunning()
+    }
+
+    def 'a row that vanishes before the task starts is still settled'() {
+        given:
+        def handler = submitted()
+        service.row('id-1') >> null
+        service.isMissing('id-1') >> true
+        service.isAvailable() >> true
+
+        expect: 'it moves on to the completion check, which fails it after the grace'
+        handler.checkIfRunning()
+        !handler.checkIfCompleted()
+
+        when:
+        sleep 400
+
+        then:
+        handler.checkIfCompleted()
+        handler.task.error.message.contains('disappeared')
+    }
+
+    def 'a command that failed before the wrapper began fails fast with its log'() {
+        given:
+        def handler = running()
+        service.row('id-1') >> [completed: true, exit_status: 127, client_host: 'node3']
+        service.isAvailable() >> true
+        dir.resolve('.command.log').text = 'sh: bash: command not found\n'
+
+        when:
+        handler.checkIfCompleted()
+        sleep 400
+        def done = handler.checkIfCompleted()
+
+        then:
+        done
+        handler.task.error.message.contains('before Nextflow\'s wrapper began on node3')
+        handler.task.error.message.contains('bash: command not found')
     }
 
     def 'a status check never throws'() {

@@ -8,7 +8,6 @@ import java.nio.file.Path
 import groovy.transform.CompileStatic
 import nextflow.processor.TaskRun
 import nextflow.util.Duration
-import nextflow.util.Escape
 
 /**
  * How a Nextflow task becomes a HyperShell task: the command, the wrapper's header, the tags.
@@ -29,10 +28,14 @@ class TaskLaunch {
      *
      * HyperShell runs it with `/bin/sh -c`, so `exec` hands the process to Nextflow's wrapper:
      * HyperShell's walltime signals then reach the wrapper, whose trap stops the task tree and
-     * writes `.exitcode`. The redirect is what Nextflow reads as `.command.log` on failure.
+     * writes `.exitcode`. The redirect, outside the `cd`, is what Nextflow reads as `.command.log`
+     * on failure, so even a `cd` that fails says why there. Paths are single-quoted: a work
+     * directory may hold `$`, a glob or a quote.
      */
     static String command(Path workDir) {
-        return "cd ${Escape.path(workDir)} && exec bash ${TaskRun.CMD_RUN} > ${TaskRun.CMD_LOG} 2>&1"
+        final dir = quote(workDir.toString())
+        final log = quote(workDir.resolve(TaskRun.CMD_LOG).toString())
+        return "{ cd ${dir} && exec bash ${TaskRun.CMD_RUN}; } > ${log} 2>&1"
     }
 
     /**
@@ -43,15 +46,20 @@ class TaskLaunch {
      */
     static String header(Path workDir, Duration killPoll) {
         final result = new StringBuilder()
-        result << "NXF_CHDIR=${Escape.path(workDir)}\n"
+        result << "NXF_CHDIR=${quote(workDir.toString())}\n"
         if( killPoll != null && killPoll.toMillis() > 0 ) {
             final seconds = Math.max(1L, (long) Math.ceil(killPoll.toMillis() / 1000.0d))
-            final kill = Escape.path(workDir.resolve(KILL_FILE))
+            final kill = quote(workDir.resolve(KILL_FILE).toString())
             result << "# nf-hypershell: stop this task when Nextflow writes ${KILL_FILE}\n"
             result << "( while kill -0 \$\$ 2>/dev/null; do if [ -e ${kill} ]; then kill -TERM \$\$; break; fi; " +
                       "sleep ${seconds}; done ) </dev/null >/dev/null 2>&1 &\n"
         }
         return result.toString()
+    }
+
+    /** `text` as one single-quoted shell word: nothing in it is expanded. */
+    static String quote(String text) {
+        return "'" + text.replace("'", "'\\''") + "'"
     }
 
     /** A tag value HyperShell will take: control characters dropped, length bounded. */

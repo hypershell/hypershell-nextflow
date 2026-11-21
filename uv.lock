@@ -336,7 +336,7 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "hypershell", specifier = ">=2.9.0a6" },
+    { name = "hypershell", specifier = ">=2.9.0a8" },
     { name = "pytest", specifier = ">=8.0.0" },
 ]
 

@@ -52,7 +52,11 @@ class HyperShellExecutor extends Executor implements ExtensionPoint {
         if( getWorkDir().fileSystem != FileSystems.default )
             throw new AbortOperationException("The hypershell executor needs a work directory on a shared filesystem; " +
                     "${getWorkDir().toUri()} is not one")
-        exitReadTimeout = config.getExitReadTimeout(name) ?: Duration.of('270 sec')
+        final timeout = config.getExitReadTimeout(name)
+        exitReadTimeout = timeout != null ? timeout : Duration.of('270 sec')
+        if( hyperShellConfig.isAttached() && (hyperShellConfig.launcher || hyperShellConfig.zones) )
+            log.warn '[HYPERSHELL] hypershell.launcher and hypershell.zones apply to managed clusters only; ' +
+                     'in attached mode the site\'s own cluster decides where tasks run'
         final runId = UUID.randomUUID().toString()
         final pollInterval = config.getPollInterval(name, DEFAULT_POLL_INTERVAL)
         service = new HyperShellService(hyperShellConfig, session, runDirectory(runId), runId,

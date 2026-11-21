@@ -70,7 +70,8 @@ Rejected:
   submissions over the queue anyway.
 
 The bridge depends on `Task.new`, `Task.add_all`, `Task.cancel_all`, `Zone.ensure` and the column
-names. `hello` checks the HyperShell version against a supported range (`>=2.9.0a6,<3`) and fails
+names. `hello` checks the HyperShell version against a supported range (`>=2.9.0a8,<3`: per-zone
+autoscaling first ships in 2.9.0a8) and fails
 the run at start with a clear message otherwise. When HyperShell grows a documented programmatic
 interface (see *What HyperShell should grow*), the bridge shrinks to a shim over it.
 
@@ -78,14 +79,25 @@ interface (see *What HyperShell should grow*), the bridge shrinks to a shim over
 submitter thread flushes the queue every 200 ms or 500 tasks into one `submit` request, which
 returns the HyperShell id of each task; only then does a handler become `SUBMITTED`, with its id
 as the trace `native_id`. This is the pattern core's `nf-seqera` uses. A transient failure is
-retried with backoff (the `executor.retry` settings); a persistent one fails just those tasks with
-the bridge's message.
+retried with backoff; a persistent one fails just those tasks with the bridge's message.
 
-**3. One status query per poll, for every task in flight.** A `StatusTracker` refreshes a map of
+Two rules make this safe. *Every handler handed over gets exactly one answer* (`onSubmitted` or
+`onSubmitFailed`), whatever goes wrong: Nextflow already counts it as running, and one left in
+`NEW` holds the monitor open forever. That includes tasks handed over just before an
+`errorStrategy 'finish'` stops new submissions: they are still sent, because Nextflow waits for
+them; only an aborted run fails its unsent batch instead. *A retried request never inserts twice*:
+each request carries a batch token, stored as the `nf_batch` tag, and a request whose token is
+already in the database (the first attempt committed, its response was lost to a timeout) returns
+those rows' ids instead of writing a second set that would run in the same work directories.
+
+**3. One status query per poll, for every task in flight.** The service refreshes a map of
 id → row (`schedule_time`, `client_id`, `client_host`, `completion_time`, `exit_status`) at most
-once per poll interval, in chunks of 500 ids. Handlers read the map. A failed refresh leaves the
-map as it was and handlers wait: a status check never throws on a transient error, because
-Nextflow kills and fails a task whose check throws.
+once per poll interval; the bridge answers 1000 ids in about 6 ms on SQLite. Handlers read the map.
+A status check never throws, because Nextflow kills and fails a task whose check throws. A failed
+refresh marks the bridge unavailable, and while it is, handlers ignore the (stale) map and read the
+work directory alone (decision 4). A row that a refresh no longer finds is dropped from the map at
+once, never served from an earlier sighting. A bridge that comes back but can no longer be used
+(a non-transient `hello` failure after a restart) aborts the run with the reason.
 
 **4. Start and end come from the work directory, gated by the row.**
 - A handler moves to `RUNNING` when its row has a `client_id` (a client confirmed the bundle) and
@@ -95,8 +107,11 @@ Nextflow kills and fails a task whose check throws.
 - A complete row without `.exitcode` is given `exitReadTimeout` (270 s, as for grid executors) for
   NFS attribute caches to catch up, with a directory listing to refresh them, and is then settled
   from HyperShell's own exit status (below).
-- If the bridge is down, handlers fall back to reading `.exitcode` on their own every
-  `exitReadTimeout / 10`, so a run survives a bridge restart.
+- If the bridge is down, handlers fall back to reading `.command.begin` and `.exitcode` on their
+  own every `exitReadTimeout / 10` (at least 5 s), so a run survives a bridge restart.
+- A command that exits non-zero before the wrapper began (no `.command.begin`: the work directory
+  was not visible, `bash` was missing) will never write `.exitcode`; it fails after 30 s, not 270,
+  with the first lines of `.command.log`, where the launch command's own error lands.
 
 **5. Exit status mapping.** HyperShell's sentinels never become 0:
 
@@ -112,9 +127,11 @@ Nextflow kills and fails a task whose check throws.
 | row missing | — | error after grace: *the HyperShell task row disappeared* |
 
 **6. Nextflow owns retries.** Each Nextflow retry is a new work directory, so a HyperShell retry
-(same command, same directory) would race it. Managed clusters run with `-r 0`. For attached sites
-the bridge cancels any automatic retry row it sees for a Nextflow task and the README says to run
-`-r 0`.
+(same command, same directory) would race it. Managed clusters run with `-r 0`. Attached sites must
+run `-r 0` too; the README says so. The bridge cancels any automatic retry row it sees for a
+Nextflow task, but that is only a safety net: HyperShell creates a retry row and hands it to a client
+in the same step, and the handler stops polling a task once its first row completes, so the net
+mostly catches nothing. A per-task "never retry" flag in HyperShell is the real fix.
 
 **7. Resources map onto HyperShell's columns; `queue` maps onto a zone.** `cpus` → `cores`,
 `memory` → `memory`, `time` → `timeout` (HyperShell enforces it: SIGINT, then TERM, then KILL).
@@ -125,10 +142,11 @@ task that asks for one without a queue gets a warning once.
 
 **8. The launch command makes the wrapper the task's process.** A HyperShell task runs
 `/bin/sh -c '<args>'`, and HyperShell's signals reach only that shell. The args are
-`cd <workdir> && exec bash .command.run > .command.log 2>&1`: `exec` replaces the shell with
-Nextflow's wrapper, so HyperShell's walltime signal lands on the wrapper, whose `on_term` trap
-stops the whole task tree (containers included) and writes `.exitcode`. `.command.log` is the
-launcher log Nextflow shows on failure.
+`{ cd '<workdir>' && exec bash .command.run; } > '<workdir>/.command.log' 2>&1`: `exec` replaces
+the shell with Nextflow's wrapper, so HyperShell's walltime signal lands on the wrapper, whose
+`on_term` trap stops the whole task tree (containers included) and writes `.exitcode`.
+`.command.log` is the launcher log Nextflow shows on failure; because the redirect wraps the `cd`,
+a failing `cd` says why there. Paths are single-quoted: a work directory may hold `$` or a glob.
 
 **9. Kill reaches running tasks through the work directory.** HyperShell cannot yet stop a task a
 client is running (`hs update --cancel` marks the row; the process runs on). So `kill()` does two
@@ -140,16 +158,34 @@ queued and flushed in one `cancel` per batch; on abort the whole run is cancelle
 `killPoll = 0` turns the watcher off.
 
 **10. Managed clusters are per run and torn down with it.** The executor starts `hs cluster
---forever` lazily, at the first submission, with its site in `<workDir>/.hypershell/<sessionId>/`
+--forever` lazily, at the first submission, with its site in `<workDir>/.hypershell/<runName>_<id>/`
 (shared, so the auto-generated TLS certificate reaches launched clients), its own generated
 `config.toml` (a user or system configuration cannot change the run's database or retries;
 `hypershell.configFile` overrides this), a free port, `-r 0`, `-Q 1` (a new task is picked up within
 a second instead of HyperShell's default 30), and either local clients or, with a launcher,
 per-zone autoscaling. A launcher per zone is rendered into a `launch.sh` that dispatches on
-`$HYPERSHELL_ZONE`. At `Executor.shutdown()` — after Nextflow has killed what it meant to kill — the
-cluster is drained (SIGUSR1), given `hypershell.stopTimeout` (30 s), then its whole process tree is
-terminated, which takes launcher children such as `srun` and their allocations with it. A cluster
-that dies mid-run fails the run with the tail of its log.
+`$HYPERSHELL_ZONE`; `scaling = 'static'` instead runs the launcher once to start every client of an
+allocation (`srun --ntasks-per-node=1`), because per-client job steps contend with the batch step
+for the first node.
+
+The cluster never outlives Nextflow. It runs under a small bash watchdog that puts it in a process
+group of its own and holds a pipe from the JVM: when the pipe closes, because the plugin stops the
+cluster or because the JVM died (SIGKILL, an out-of-memory kill, Nextflow's third Ctrl-C, which skips
+`Executor.shutdown()`), the watchdog terminates the whole group, then kills what is left five seconds
+later. The group holds launcher children such as `srun`, so their allocations go too, and local
+tasks. The watchdog survives a terminal's Ctrl-C (a no-op trap, so tasks keep the default SIGINT
+disposition), as does the bridge (it ignores SIGINT and ends at end of input): Nextflow then stops
+them in order. At `Executor.shutdown()`, after Nextflow has killed what it meant to kill, tasks still
+in flight get one `killPoll` to stop through their watchers and write `.exitcode`, and the pipe is
+closed. There is no SIGUSR1 drain: HyperShell 2.9.0a8's autoscaling cluster does not finish one, and
+by then there is nothing left to drain.
+
+A cluster that dies mid-run fails the run with the tail of its log. So do three failed client
+launches with no client ever connected: HyperShell 2.9.0a8 only logs a failed launch and retries it
+forever, so a wrong account or partition would otherwise leave every task waiting. The plugin reads
+those lines from the cluster's log and asks the bridge whether any client ever registered. A
+client still waiting in a batch queue is not a failure. A `site` that already holds a database is
+refused: a new server would re-run the old run's unfinished tasks.
 
 Rejected: *one long-lived cluster shared by runs.* Two servers on one database revert each other's
 in-flight tasks, and a run's teardown must not stop someone else's work. That is what attached mode
@@ -219,7 +255,7 @@ in the README.
 ## What HyperShell should grow
 
 The plugin works around these today; each is a better fix upstream, and each helps hypershell-mcp
-too.
+too. Items 6 to 9 are defects found while building the plugin (against 2.9.0a8).
 
 1. **Stop a running task.** A server-to-client cancel (seed
    `evicted-client-fencing-and-cancel-reach`) and process-group signalling (seed
@@ -231,6 +267,14 @@ too.
 4. **A documented programmatic interface.** `submit` returning ids, `status(ids)`, `cancel(ids)`
    as a supported API (or `hs serve-api` speaking JSON lines). The bridge is a prototype of it.
 5. **GPUs as a resource.** Count and bind devices per task, as cores and memory are.
+6. **SIGUSR1 does not drain an autoscaling cluster.** It stops a local cluster in seconds; an
+   autoscaling one was still running 90 s later, with its launched client.
+7. **`Task.cancel_all` writes unconditionally**, so a result that lands between a caller's read and
+   the cancel is overwritten with `-1`. The bridge uses a conditional update instead.
+8. **A failed client launch is only logged.** On develop, `autoscale.failed_launches` stops the
+   cluster; 2.9.0a8 relaunches forever.
+9. **No per-task "never retry".** A server's `--max-retries` applies to every task; a submitter that
+   owns retries (Nextflow, an agent) cannot opt its tasks out.
 
 ## Verification plan
 
@@ -241,9 +285,12 @@ too.
   hygiene; retry-row cancellation; chunking past SQLite's bound-variable limit.
 - **Integration:** `nextflow run validation/` with a managed local cluster, on the Mac and in CI,
   covering success, failure exit codes, walltime, retry, kill on abort, and resume.
-- **Real site (Gautschi, standby):** a managed autoscaling run through `srun`, with two zones and
-  an abort mid-run; then a throughput comparison against the `slurm` executor on the same
-  many-small-tasks pipeline.
+- **Real site (Gautschi, standby):** a managed run through `srun` inside one allocation (static
+  scaling, three nodes) and on one node, on Nextflow 26.04 and the 25.10 minimum; a throughput
+  comparison with the local executor on the same many-small-tasks pipeline.
+- **Lifecycle (done locally):** Ctrl-C to Nextflow's process group, SIGTERM, and SIGKILL of the JVM
+  each leave no task, cluster, watchdog or bridge running; every running wrapper ends through its
+  trap.
 
 ## Open
 

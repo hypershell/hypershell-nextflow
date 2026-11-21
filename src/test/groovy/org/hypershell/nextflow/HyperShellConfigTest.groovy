@@ -46,7 +46,7 @@ class HyperShellConfigTest extends Specification {
                 mode: 'attached', command: '/opt/hs', python: '/opt/python', site: '/s', configFile: '/c.toml',
                 launcher: '  srun -n1  ', maxClients: 16, minClients: 1, initClients: 2, scaling: 'fixed',
                 scalingPeriod: '30s', scalingFactor: 2, clientThreads: 8, clientCores: 32, clientMemory: '64 GB',
-                clientIdleTimeout: Duration.of('1m'), bind: '0.0.0.0', advertise: 'head', port: 50001,
+                clientIdleTimeout: Duration.of('1m'), bind: '0.0.0.0', port: 50001,
                 monitor: true, killPoll: '5s', stopTimeout: '1m', serverPoll: '2s', submitBatchSize: 100)
 
         then:

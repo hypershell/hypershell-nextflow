@@ -123,7 +123,12 @@ class Bridge implements Closeable {
             }
             lastStart = now
             hello = null
-            launch()
+            try {
+                launch()
+            }
+            catch( IOException e ) {
+                throw new BridgeException('unavailable', "cannot start the bridge (${command.join(' ')}): ${e.message}")
+            }
             final Map result
             try {
                 result = send('hello', [protocol: PROTOCOL], timeoutMillis)

@@ -139,21 +139,16 @@ class HyperShellConfig implements ConfigScope {
     @ConfigOption
     @Description('''
         Managed mode, with a launcher: a client with no work for this long exits and frees its allocation
-        (default: `5m`).
+        (default: `5m`; `0` keeps clients until the run ends).
     ''')
     final Duration clientIdleTimeout
 
     @ConfigOption
     @Description('''
-        Managed mode: the address the server binds (default: `localhost`, or `0.0.0.0` with a launcher).
+        Managed mode: the address the server binds (default: `localhost`, or `0.0.0.0` with a launcher). Launched
+        clients dial this host by its name (`HOSTNAME`), so with a launcher keep an address that name reaches.
     ''')
     final String bind
-
-    @ConfigOption
-    @Description('''
-        Managed mode: the address launched clients dial (default: this host's name).
-    ''')
-    final String advertise
 
     @ConfigOption
     @Description('''
@@ -227,7 +222,6 @@ class HyperShellConfig implements ConfigScope {
                 ? opts.clientMemory as MemoryUnit : MemoryUnit.of(opts.clientMemory.toString()))
         clientIdleTimeout = duration(opts.clientIdleTimeout, '5m')
         bind = opts.bind as String
-        advertise = opts.advertise as String
         port = given(opts.port, 0) as Integer
         monitor = opts.monitor as Boolean ?: false
         killPoll = duration(opts.killPoll, '10s')

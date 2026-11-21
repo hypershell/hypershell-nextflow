@@ -25,11 +25,11 @@ What you get over a job per task:
 
 ## Get Started
 
-Requirements: Nextflow 25.10 or later, HyperShell 2.9 or later (`hs` on the `PATH` of the machine
+Requirements: Nextflow 25.10 or later, HyperShell 2.9.0a8 or later (`hs` on the `PATH` of the machine
 running Nextflow and of every client), and a work directory on a filesystem the clients share.
 
 ```sh
-uv tool install --prerelease allow hypershell     # or: pip install --pre hypershell
+uv tool install --prerelease allow 'hypershell>=2.9.0a8'     # or: pip install --pre 'hypershell>=2.9.0a8'
 ```
 
 In `nextflow.config`:
@@ -82,6 +82,12 @@ hypershell {
 `{zone}` in a launcher stands for the zone's name, so partitions named after zones need one line:
 `launcher = 'srun -p {zone} -N1 -n1 -t 4:00:00'`.
 
+**Launchers.** A launcher must start the client command it is given (appended as arguments) and
+stay in the foreground for the client's life, passing the environment through (HyperShell hands the
+client its key in `HYPERSHELL_SERVER_AUTH`). `srun` does both. `sbatch` needs `--wait`; plain `ssh`
+does not forward the environment, so use HyperShell's own `hs cluster --ssh` in attached mode
+instead. Three failed launches with no client ever connected stop the run with the cluster's log.
+
 **An existing HyperShell site.** Submit to a cluster someone else runs (`hs cluster --forever
 --max-retries 0`); the plugin only submits, watches and cancels.
 
@@ -121,8 +127,8 @@ All in the `hypershell` scope. Durations take Nextflow units (`'30s'`, `'5m'`).
 | `clientThreads` | 0 | Tasks per client at once; 0 is one per core |
 | `clientCores` | all | Cores a client offers |
 | `clientMemory` | all | Memory a client offers |
-| `clientIdleTimeout` | `5m` | An idle client exits after this |
-| `bind`, `advertise`, `port` | auto | The server's address, the address clients dial, and its port |
+| `clientIdleTimeout` | `5m` | An idle client exits after this; `0` keeps clients for the whole run |
+| `bind`, `port` | auto | The server's address and port (launched clients dial this host by name) |
 | `monitor` | `false` | Record each task's peak cores and memory in HyperShell |
 | `killPoll` | `10s` | How often a running task checks for a stop request; `0` turns it off |
 | `stopTimeout` | `30s` | How long the cluster may take to drain before it is terminated |
@@ -145,8 +151,13 @@ Nextflow's own executor options apply as usual under `executor.$hypershell`: `qu
 | `accelerator` | not yet a HyperShell resource: route GPU work with `queue` |
 | `array` | ignored with a warning; HyperShell has no per-job cost to amortise |
 
-Retries are Nextflow's: a managed cluster never retries on its own, and an attached one should run
-with `--max-retries 0` (the plugin cancels any HyperShell retry of a Nextflow task it sees).
+Retries are Nextflow's: a managed cluster never retries on its own, and an attached one must run
+with `--max-retries 0`, or HyperShell re-runs a failed task in its old work directory while
+Nextflow retries it in a new one.
+
+A managed cluster belongs to its run: it is stopped when the run ends, however it ends (even if
+Nextflow is killed), with its clients and their allocations. `-disable-jobs-cancellation` keeps
+an attached site's tasks; it cannot keep a managed cluster's.
 
 ## Development
 

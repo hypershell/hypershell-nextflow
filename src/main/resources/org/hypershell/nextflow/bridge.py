@@ -9,7 +9,7 @@ The plugin starts this program once per Nextflow run, with the Python interprete
     <python> -P bridge.py
 
 HYPERSHELL_* environment variables select the HyperShell site and database exactly as they do for
-`hs`. The program needs only the standard library and HyperShell (`>=2.9.0a6,<3`).
+`hs`. The program needs only the standard library and HyperShell (`>=2.9.0a8,<3`).
 
 Protocol, version 1
 -------------------
@@ -49,8 +49,13 @@ Operations:
 
     submit   {"tasks": [{"args": <str>, "tags": {<str>: <str|int|float|bool>} | null,
                          "zone": <str|null>, "cores": <int|null>, "memory": <int bytes|null>,
-                         "timeout": <int seconds|null>}, ...]}
-             -> {"ids": [<uuid>, ...]}            one per task, in input order
+                         "timeout": <int seconds|null>}, ...],
+              "batch": <str|null>}
+             -> {"ids": [<uuid>, ...], "replayed": <bool>}     one id per task, in input order
+             `batch` makes a retried request safe: every task is tagged `nf_batch:<batch>`, and a
+             request whose batch is already in the database (an earlier attempt committed, but its
+             response was lost) returns the ids of those rows, matched by `args`, with
+             `replayed: true`, instead of inserting the tasks a second time.
              `args` is stored verbatim (stripped of surrounding blanks): a `#` is not a comment
              and no inline tag is read. It must be one line (no CR, LF or NUL). Tags follow
              HyperShell's rules for JSON-sourced tags: a non-empty text key and a scalar value
@@ -77,11 +82,21 @@ Operations:
 
     cancel   {"ids": [<uuid>, ...]}  or  {"run": "<nf_run tag value>"}   (exactly one)
              -> {"cancelled": <int>, "in_flight": [<ids that a client had already taken>]}
-             Only unfinished rows (no completion time) are cancelled. `run` selects every task
+             Only unfinished rows (no completion time) are cancelled, by a conditional update, so
+             a result that lands at the same moment is never overwritten. `run` selects every task
              tagged `nf_run:<value>`. A cancelled row a client had taken keeps running on that
              client (HyperShell cannot yet stop it); its late result is discarded.
 
+    clients  {}
+             -> {"registered": <int>, "connected": <int>}
+             Clients that have ever registered with this database's servers, and those not yet
+             disconnected. Lets the caller tell "clients are still queued" from "none ever came".
+
 Any other `op` is a `request` failure.
+
+Signals. SIGINT is ignored: a Ctrl-C at the terminal reaches every process in Nextflow's group, and
+the bridge must outlive it to cancel the run's tasks during Nextflow's shutdown. The bridge ends at
+end of input, which also comes when Nextflow dies.
 
 Output hygiene. Before HyperShell is imported, the real standard output is moved to a private file
 descriptor used only for responses, and file descriptor 1 (and `sys.stdout`) point at standard
@@ -99,6 +114,7 @@ import logging
 import math
 import os
 import platform
+import signal
 import re
 import sys
 import uuid as uuidlib
@@ -112,7 +128,7 @@ log = logging.getLogger('nf-hypershell.bridge')
 
 PROTOCOL: Final[int] = 1
 CHUNK: Final[int] = 500  # rows per statement; well under SQLite's bound-variable limit
-MINIMUM: Final[str] = '2.9.0a6'
+MINIMUM: Final[str] = '2.9.0a8'  # per-zone autoscaling ({zone}, HYPERSHELL_ZONE) first ships in 2.9.0a8
 BELOW: Final[str] = '3'
 SUPPORTED: Final[str] = f'>={MINIMUM},<{BELOW}'
 RETRY_DEPTH: Final[int] = 32  # how far a chain of HyperShell retries is followed
@@ -121,6 +137,7 @@ OPTION_TAGS: Final[frozenset[str]] = frozenset({'group', 'cores', 'memory', 'tim
 """Tag keys HyperShell lifts into task columns without checking their type: never accepted as tags."""
 
 TASK_FIELDS: Final[frozenset[str]] = frozenset({'args', 'tags', 'zone', 'cores', 'memory', 'timeout'})
+BATCH_TAG: Final[str] = 'nf_batch'
 
 
 class BridgeError(Exception):
@@ -235,7 +252,7 @@ def load_hypershell() -> SimpleNamespace:
                                     "'hs config get database' in the same environment shows the settings.") from None
     return SimpleNamespace(
         version=found, sa=sqlalchemy, sa_exc=sa_exc, db=dbcore, Session=dbcore.Session, ensuredb=ensuredb,
-        model=model, Task=model.Task, Zone=model.Zone, Source=model.Source,
+        model=model, Task=model.Task, Client=model.Client, Zone=model.Zone, Source=model.Source,
         DIRECT_SOURCE_ID=model.DIRECT_SOURCE_ID, DEFAULT_ZONE_NAME=model.DEFAULT_ZONE_NAME,
     )
 
@@ -358,7 +375,7 @@ class Bridge:
         self._ready = False
         self.ops: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
             'ping': self.ping, 'hello': self.hello, 'submit': self.submit, 'status': self.status,
-            'cancel': self.cancel,
+            'cancel': self.cancel, 'clients': self.clients,
         }
 
     # Plumbing ------------------------------------------------------------------------------------
@@ -470,7 +487,10 @@ class Bridge:
                 'provider': provider, 'database': database, 'site': os.environ.get('HYPERSHELL_SITE')}
 
     def submit(self, args: dict[str, Any]) -> dict[str, Any]:
-        require_keys(args, ('tasks',), 'submit')
+        require_keys(args, ('tasks', 'batch'), 'submit')
+        batch = args.get('batch')
+        if batch is not None and (not isinstance(batch, str) or not batch.strip() or len(batch) > 120):
+            raise BridgeError('request', 'batch must be a non-empty string of at most 120 characters')
         tasks = args.get('tasks')
         if not isinstance(tasks, list):
             raise BridgeError('request', 'tasks must be a list')
@@ -485,12 +505,24 @@ class Bridge:
                 'memory': positive_or_none(task, 'memory', index),
                 'timeout': positive_or_none(task, 'timeout', index)})
         if not checked:
-            return {'ids': []}
-        return self.guarded(lambda: self._submit(self.hs, checked))
+            return {'ids': [], 'replayed': False}
+        if batch is not None:
+            for item in checked:
+                item['tags'] = {**(item['tags'] or {}), BATCH_TAG: batch}
+        return self.guarded(lambda: self._submit(self.hs, checked, batch))
 
     @staticmethod
-    def _submit(hs: SimpleNamespace, checked: list[dict[str, Any]]) -> dict[str, Any]:
+    def _submit(hs: SimpleNamespace, checked: list[dict[str, Any]], batch: str | None) -> dict[str, Any]:
         Task, Session = hs.Task, hs.Session
+        if batch is not None:
+            earlier = {args: str(id) for id, args in
+                       Session.query(Task.id, Task.args).filter(tag_equals(hs, BATCH_TAG, batch))}
+            Session.rollback()
+            if earlier:
+                if all(item['args'] in earlier for item in checked):
+                    log.warning(f'submit batch {batch} was already committed; returning its ids')
+                    return {'ids': [earlier[item['args']] for item in checked], 'replayed': True}
+                raise BridgeError('request', f'batch {batch} is already in the database with other tasks')
         zones: dict[str | None, str | None] = {None: None}
         for name in {item['zone'] for item in checked} - {None}:
             zones[name] = None if name == hs.DEFAULT_ZONE_NAME else hs.Zone.ensure(name)
@@ -510,7 +542,7 @@ class Bridge:
             Session.add_all(chunk)
             Session.flush()
         Session.commit()
-        return {'ids': ids}
+        return {'ids': ids, 'replayed': False}
 
     def status(self, args: dict[str, Any]) -> dict[str, Any]:
         require_keys(args, ('ids',), 'status')
@@ -539,6 +571,18 @@ class Bridge:
         cancelled = cancel_retries(hs, follow)
         return {'tasks': {given[id]: row for id, row in found.items()},
                 'missing': [given[id] for id in given if id not in found], 'retries_cancelled': cancelled}
+
+    def clients(self, args: dict[str, Any]) -> dict[str, Any]:
+        require_keys(args, (), 'clients')
+
+        def count() -> dict[str, Any]:
+            hs = self.hs
+            Client, Session = hs.Client, hs.Session
+            registered = Session.query(hs.sa.func.count(Client.id)).scalar() or 0
+            connected = (Session.query(hs.sa.func.count(Client.id))
+                         .filter(Client.disconnected_at.is_(None)).scalar() or 0)
+            return {'registered': int(registered), 'connected': int(connected)}
+        return self.guarded(count)
 
     def cancel(self, args: dict[str, Any]) -> dict[str, Any]:
         require_keys(args, ('ids', 'run'), 'cancel')
@@ -584,16 +628,28 @@ def tag_equals(hs: SimpleNamespace, key: str, value: str) -> Any:
 
 def cancel_all(hs: SimpleNamespace, ids: list[str]) -> list[str]:
     """
-    Cancel rows by id, 500 at a time; return the ids cancelled.
+    Cancel the unfinished rows among `ids`, 500 at a time; return the ids cancelled.
 
-    `Task.cancel_all` returns the ids it cancelled on HyperShell develop (unreleased, after 2.9.0a8), and None
-    before (2.9.0a8 and earlier write every id given, one bulk update per call). Each call is
-    its own transaction.
+    The same fields `Task.cancel_all` writes (schedule and completion time now, exit status -1),
+    but by a conditional update on `completion_time IS NULL`: HyperShell's own `cancel_all` writes
+    unconditionally, so a result landing between our read and the write would be overwritten.
+    Each chunk is its own transaction.
     """
+    Task, Session = hs.Task, hs.Session
     done: list[str] = []
     for chunk in chunks(ids):
-        result = hs.Task.cancel_all(chunk)
-        done.extend(chunk if result is None else [str(id) for id in result])
+        open_ids = [str(id) for (id,) in Session.query(Task.id)
+                    .filter(Task.id.in_(chunk), Task.completion_time.is_(None))]
+        if not open_ids:
+            Session.rollback()
+            continue
+        now = datetime.now().astimezone()
+        (Session.query(Task)
+         .filter(Task.id.in_(open_ids), Task.completion_time.is_(None))
+         .update({Task.schedule_time: now, Task.completion_time: now, Task.exit_status: hs.model.CANCEL_STATUS},
+                 synchronize_session=False))
+        Session.commit()
+        done.extend(open_ids)
     return done
 
 
@@ -667,6 +723,7 @@ def encode(response: dict[str, Any]) -> bytes:
 
 
 def main() -> int:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     out = isolate_stdout()
     level = os.environ.get('NF_HYPERSHELL_BRIDGE_LOG', 'WARNING').upper()
     logging.basicConfig(stream=sys.stderr, level=level if level in logging.getLevelNamesMapping() else 'WARNING',

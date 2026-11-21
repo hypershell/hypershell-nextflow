@@ -58,7 +58,7 @@ def test_unreadable_versions_are_refused(bridge_module, text):
 
 
 @pytest.mark.parametrize('version, supported', [
-    ('2.9.0a5', False), ('2.9.0a6', True), ('2.9.0a8', True), ('2.9.0', True), ('2.10.3', True),
+    ('2.9.0a5', False), ('2.9.0a6', False), ('2.9.0a7', False), ('2.9.0a8', True), ('2.9.0', True), ('2.10.3', True),
     ('2.99.0.post2', True), ('2.8.4', False), ('3.0.0.dev1', False), ('3.0.0a1', False), ('3.0.0', False),
     ('2.9.0a6.dev1', False),
 ])
@@ -70,7 +70,7 @@ def test_version_failure_names_the_version_and_the_range(bridge_module):
     with pytest.raises(bridge_module.BridgeError) as caught:
         bridge_module.check_version('3.1.0')
     assert caught.value.kind == 'version'
-    assert '3.1.0' in str(caught.value) and '>=2.9.0a6,<3' in str(caught.value)
+    assert '3.1.0' in str(caught.value) and '>=2.9.0a8,<3' in str(caught.value)
     with pytest.raises(bridge_module.BridgeError) as caught:
         bridge_module.check_version('nonsense')
     assert caught.value.kind == 'version'
@@ -88,7 +88,7 @@ def test_requests_are_answered_without_hypershell_when_they_can_be(bridge_module
     assert bridge.handle(b'{"id": 3, "op": "submit", "tasks": [{"args": ""}]}')['kind'] == 'request'
     assert bridge.handle(b'{"id": 4, "op": "status", "ids": ["x"]}')['kind'] == 'request'
     assert bridge.handle(b'{"id": 5, "op": "cancel"}')['kind'] == 'request'
-    assert bridge.handle(b'{"id": 6, "op": "submit", "tasks": []}')['result'] == {'ids': []}
+    assert bridge.handle(b'{"id": 6, "op": "submit", "tasks": []}')['result'] == {'ids': [], 'replayed': False}
     assert bridge._hs is None  # none of these needed HyperShell
 
 

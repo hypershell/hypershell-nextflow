@@ -16,12 +16,41 @@ class TaskLaunchTest extends Specification {
 
     def 'the command runs the wrapper in place of the shell, logging to .command.log'() {
         expect:
-        TaskLaunch.command(Paths.get('/work/ab/cdef')) == 'cd /work/ab/cdef && exec bash .command.run > .command.log 2>&1'
+        TaskLaunch.command(Paths.get('/work/ab/cdef')) == "{ cd '/work/ab/cdef' && exec bash .command.run; } > '/work/ab/cdef/.command.log' 2>&1"
     }
 
-    def 'paths are escaped for the shell'() {
+    def 'paths are single-quoted: spaces, dollars, globs and quotes are left alone'() {
         expect:
-        TaskLaunch.command(Paths.get('/my work/ab')) == 'cd /my\\ work/ab && exec bash .command.run > .command.log 2>&1'
+        TaskLaunch.quote("/w/it's \$HOME *") == "'/w/it'\\''s \$HOME *'"
+        TaskLaunch.command(Paths.get('/my work/ab')).startsWith("{ cd '/my work/ab' && ")
+    }
+
+    def 'the command runs a wrapper in a directory whose name would expand'() {
+        given:
+        Path root = Files.createTempDirectory('nfhs')
+        Path dir = Files.createDirectories(root.resolve('c\$HOME d*'))
+        dir.resolve('.command.run').text = 'echo ran in "$PWD"\n'
+
+        when:
+        def process = new ProcessBuilder('/bin/sh', '-c', TaskLaunch.command(dir)).start()
+        process.waitFor()
+
+        then:
+        process.exitValue() == 0
+        dir.resolve('.command.log').text.trim() == "ran in ${dir}".toString()
+    }
+
+    def 'a command that cannot start says why in .command.log'() {
+        given:
+        Path dir = Files.createTempDirectory('nfhs')
+
+        when: 'there is no wrapper to run'
+        def process = new ProcessBuilder('/bin/sh', '-c', TaskLaunch.command(dir)).start()
+        process.waitFor()
+
+        then:
+        process.exitValue() != 0
+        dir.resolve('.command.log').text.contains('.command.run')
     }
 
     def 'the header sets the directory and, by default, the kill watcher'() {
@@ -29,8 +58,8 @@ class TaskLaunchTest extends Specification {
         def header = TaskLaunch.header(Paths.get('/work/ab'), Duration.of('10s'))
 
         then:
-        header.startsWith('NXF_CHDIR=/work/ab\n')
-        header.contains('[ -e /work/ab/.command.kill ]')
+        header.startsWith("NXF_CHDIR='/work/ab'\n")
+        header.contains("[ -e '/work/ab/.command.kill' ]")
         header.contains('kill -TERM $$')
         header.contains('sleep 10;')
         header.contains('</dev/null >/dev/null 2>&1 &')
@@ -38,8 +67,8 @@ class TaskLaunchTest extends Specification {
 
     def 'a zero kill poll leaves the watcher out'() {
         expect:
-        TaskLaunch.header(Paths.get('/work/ab'), Duration.of('0s')) == 'NXF_CHDIR=/work/ab\n'
-        TaskLaunch.header(Paths.get('/work/ab'), null) == 'NXF_CHDIR=/work/ab\n'
+        TaskLaunch.header(Paths.get('/work/ab'), Duration.of('0s')) == "NXF_CHDIR='/work/ab'\n"
+        TaskLaunch.header(Paths.get('/work/ab'), null) == "NXF_CHDIR='/work/ab'\n"
     }
 
     def 'a fractional kill poll rounds up to whole seconds'() {
