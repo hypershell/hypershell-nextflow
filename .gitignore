@@ -13,9 +13,10 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# Local, never committed: registry token, private review notes
+# Local, never committed: registry token, private review notes, scratch (logs, probes, tools)
 .env
 .security/
+.local/
 
 # IDEs
 .idea/

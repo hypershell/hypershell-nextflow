@@ -3,6 +3,11 @@
 What was decided in building `nf-hypershell`, why, what was checked, and what is still open. The
 README says how to use the plugin; this says how to think about it.
 
+> **Frozen record of the 0.1.0 spike (2026-11-21), kept as written when the repo joined the
+> factory on 2026-11-29.** It is not updated. The rules it set are `AGENTS.md` § Invariants; the work
+> it left open (*What HyperShell should grow*, *Open*) is `ROADMAP.md` and `issues/`; later design
+> lives in each cycle's `spec/{slug}/`. Code comments cite its decisions by number.
+
 ## The shape
 
 Nextflow decides *what* runs and *when*: it owns the DAG, the work directories, retries and

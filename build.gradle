@@ -9,7 +9,7 @@ version = '0.1.0'
 
 nextflowPlugin {
     // The oldest stable line with the current config-scope API and the plugin registry.
-    // The build compiles against exactly this version (DESIGN.md, decision 12).
+    // The build compiles against exactly this version (spec/spike-0.1.0/DESIGN.md, decision 12).
     nextflowVersion = '25.10.0'
 
     provider = 'HyperShell'

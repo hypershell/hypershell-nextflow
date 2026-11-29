@@ -21,7 +21,7 @@ import nextflow.trace.TraceRecord
  * One Nextflow task on HyperShell.
  *
  * The task's row in HyperShell's database says when to look; the work directory says what
- * happened (DESIGN.md, decision 4). A handler never throws from a status check: a check that
+ * happened (spec/spike-0.1.0/DESIGN.md, decision 4). A handler never throws from a status check: a check that
  * throws makes Nextflow kill and fail the task, and nothing about a status read is worth that.
  */
 @Slf4j(category = 'nextflow.hypershell.HyperShellTaskHandler')
@@ -303,8 +303,8 @@ class HyperShellTaskHandler extends TaskHandler {
 
     /**
      * Stop the task: take it back if it was never sent, cancel its row so no client starts it,
-     * and write `.command.kill` so the wrapper of a task already running stops itself (DESIGN.md,
-     * decision 9). Every step is best effort; `kill()` is called at most once.
+     * and write `.command.kill` so the wrapper of a task already running stops itself
+     * (spec/spike-0.1.0/DESIGN.md, decision 9). Every step is best effort; `kill()` is called at most once.
      */
     @Override
     protected void killTask() {

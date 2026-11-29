@@ -6,7 +6,7 @@ package org.hypershell.nextflow
 import groovy.transform.CompileStatic
 
 /**
- * What HyperShell's `exit_status` means for Nextflow (DESIGN.md, decision 5).
+ * What HyperShell's `exit_status` means for Nextflow (spec/spike-0.1.0/DESIGN.md, decision 5).
  *
  * HyperShell records a process's own exit code as is, a death by signal N as `-N`, and its own
  * conditions as sentinels below -1000. None of the negative values may ever reach Nextflow as
