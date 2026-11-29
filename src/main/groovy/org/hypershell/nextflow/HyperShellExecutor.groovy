@@ -94,8 +94,8 @@ class HyperShellExecutor extends Executor implements ExtensionPoint {
     // Per-task rules, here because they depend on the run
 
     /**
-     * The tags every task carries (DESIGN.md, decision 11). `nf` names the owner: the Nextflow
-     * session, which `-resume` keeps, so a resumed run can find its predecessor's leftovers and
+     * The tags every task carries (spec/spike-0.1.0/DESIGN.md, decision 11). `nf` names the owner:
+     * the Nextflow session, which `-resume` keeps, so a resumed run can find its predecessor's leftovers and
      * anyone can tell a Nextflow task (`hs list -t nf`) from the rest of a shared site.
      */
     @PackageScope

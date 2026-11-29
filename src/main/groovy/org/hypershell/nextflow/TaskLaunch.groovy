@@ -17,7 +17,7 @@ import nextflow.util.Duration
 @CompileStatic
 class TaskLaunch {
 
-    /** The file whose appearance asks a running task to stop (DESIGN.md, decision 9). */
+    /** The file whose appearance asks a running task to stop (spec/spike-0.1.0/DESIGN.md, decision 9). */
     static final String KILL_FILE = '.command.kill'
 
     /** Tag values HyperShell accepts from JSON: printable, one line, bounded. */

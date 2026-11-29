@@ -200,7 +200,7 @@ make install     # build and install into $NXF_PLUGINS_DIR or ~/.nextflow/plugin
 nextflow run validation/ -plugins nf-hypershell@0.1.0
 ```
 
-`DESIGN.md` explains how it works and why; `AGENTS.md` is the guide for working on it.
+`AGENTS.md` is the guide for working on it: its § Invariants are the rules the design rests on, and `ROADMAP.md` is the work ahead. `spec/spike-0.1.0/DESIGN.md` explains how 0.1.0 was built and why.
 
 ## License
 

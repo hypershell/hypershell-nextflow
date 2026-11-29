@@ -14,13 +14,13 @@ import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
 
 /**
- * The `hs cluster` a managed run starts and stops (DESIGN.md, decision 10).
+ * The `hs cluster` a managed run starts and stops (spec/spike-0.1.0/DESIGN.md, decision 10).
  *
  * It lives in the run's own site directory: a configuration file only it and the bridge read, the
  * TLS certificate HyperShell generates there for launched clients to find, the launcher script and
  * the cluster's log. Its SQLite database is apart from them, in HyperShell's user library, where
  * HyperShell keeps its own: on the home filesystem, not the parallel one a work directory is
- * usually on (DESIGN.md, decision 14).
+ * usually on (spec/spike-0.1.0/DESIGN.md, decision 14).
  */
 @Slf4j(category = 'nextflow.hypershell.ManagedCluster')
 @CompileStatic

@@ -24,7 +24,7 @@ import nextflow.exception.ProcessException
  *
  * Nothing starts until the first task is submitted, so a run whose tasks are all cached never
  * starts a cluster. Submissions and cancellations go out from one worker thread in batches
- * (DESIGN.md, decision 2). Status is refreshed on the monitor's thread, at most once per
+ * (spec/spike-0.1.0/DESIGN.md, decision 2). Status is refreshed on the monitor's thread, at most once per
  * `refreshMillis`, in one request for every task in flight (decision 3). A failed refresh keeps
  * the last known rows and reports `available == false`; handlers then wait or fall back to the
  * work directory, and never fail a task over it.
